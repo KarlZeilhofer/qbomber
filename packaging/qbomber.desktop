@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=QBomber
+Comment=Bomben-Arenaspiel für LAN-Partys und lokale Bot-Runden
+Exec=/opt/qbomber/qbomber
+Icon=qbomber
+Terminal=false
+Categories=Game;ArcadeGame;
+Keywords=LAN;Bots;Arena;

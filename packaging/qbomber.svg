@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+<defs>
+ <linearGradient id="shell" x2=".28" y2="1"><stop stop-color="#b9ffdc"/><stop offset=".5" stop-color="#5aefbb"/><stop offset="1" stop-color="#167876"/></linearGradient>
+ <linearGradient id="glass" x2="0" y2="1"><stop stop-color="#345064"/><stop offset=".55" stop-color="#08131c"/><stop offset="1" stop-color="#142939"/></linearGradient>
+</defs>
+<rect x="7" y="7" width="242" height="242" rx="59" fill="#091a25" stroke="#356070" stroke-width="8"/>
+<g transform="rotate(-9 128 132)">
+ <path d="M149 72l23-30" stroke="#d7eff2" stroke-width="9"/>
+ <circle cx="174" cy="39" r="15" fill="#ffbe57"/><circle cx="169" cy="34" r="5" fill="#fff5c3"/>
+ <rect x="26" y="120" width="204" height="57" rx="20" fill="#318680"/>
+ <rect x="39" y="60" width="178" height="153" rx="73" fill="url(#shell)" stroke="#0d3d44" stroke-width="6"/>
+ <path d="M74 98q20-25 52-24" stroke="white" opacity=".8" fill="none" stroke-width="9" stroke-linecap="round"/>
+ <rect x="54" y="106" width="148" height="83" rx="41" fill="url(#glass)" stroke="#125457" stroke-width="6"/>
+ <path d="M100 136v26m56-26v26" stroke="#ffdf91" stroke-width="17" stroke-linecap="round"/>
+</g></svg>

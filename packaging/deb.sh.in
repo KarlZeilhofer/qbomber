@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+dest=${1:-dist}
+stage=$(mktemp -d)
+trap 'rm -r -- "$stage"' EXIT
+arch=$(dpkg --print-architecture)
+mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$dest"
+cmake --install "@CMAKE_BINARY_DIR@" --prefix "$stage/opt/qbomber"
+install -Dm644 "@CMAKE_CURRENT_SOURCE_DIR@/packaging/qbomber.desktop" "$stage/usr/share/applications/qbomber.desktop"
+install -Dm644 "@CMAKE_CURRENT_SOURCE_DIR@/packaging/qbomber.svg" "$stage/usr/share/icons/hicolor/scalable/apps/qbomber.svg"
+ln -s /opt/qbomber/qbomber "$stage/usr/bin/qbomber"
+cat > "$stage/DEBIAN/control" <<CONTROL
+Package: qbomber
+Version: @PROJECT_VERSION@
+Architecture: $arch
+Section: games
+Priority: optional
+Maintainer: QBomber <@QB_PUBLISHER@>
+Depends: libc6 (>= 2.38), libgcc-s1 (>= 3.0), libsdl2-2.0-0 (>= 2.0.18), libstdc++6 (>= 13)
+Description: QBomber - Bomben-Arenaspiel für LAN-Partys
+ Lokale Runden mit Bots und Mehrspielerpartien im LAN.
+CONTROL
+dpkg-deb --root-owner-group -Zxz -z3 --build "$stage" "$dest/qbomber_@PROJECT_VERSION@_${arch}.deb"
