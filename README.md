@@ -1,41 +1,94 @@
 # QBomber
 
-Herausgeber · zeilhofer@gmail.com
+**2 bis 64 Spieler · Linux, Windows und Browser · Kein Account**
 
-QBomber ist ein eigenständiges C++-Bombenarenaspiel für Linux und Windows. Lokal gegen Bots oder im IPv4-LAN, mit Nickname und ohne Account.
+Spiele lokal gegen Bots oder gemeinsam im LAN. Für eine LAN-Party genügt eine Installation beim Host. Alle anderen können per Browser mitspielen. Ein Nickname reicht.
 
-![QBomber im Hauptmenü](https://raw.githubusercontent.com/KarlZeilhofer/qbomber/main/docs/menu.jpg)
+[Windows x64 · ZIP](https://github.com/KarlZeilhofer/qbomber/releases/download/v0.8.0/QBomber-0.8.0-Windows.zip) · [Linux AMD64 · DEB](https://github.com/KarlZeilhofer/qbomber/releases/download/v0.8.0/qbomber_0.8.0_amd64.deb) · [Linux x64 · ZIP](https://github.com/KarlZeilhofer/qbomber/releases/download/v0.8.0/QBomber-0.8.0-Linux.zip) · [Prüfsummen](https://github.com/KarlZeilhofer/qbomber/releases/download/v0.8.0/SHA256SUMS)
 
-## Download
-
-[Windows x64 (ZIP)](https://github.com/KarlZeilhofer/qbomber/releases/download/v0.7.0/QBomber-0.7.0-Windows.zip) · [Linux AMD64 (DEB)](https://github.com/KarlZeilhofer/qbomber/releases/download/v0.7.0/qbomber_0.7.0_amd64.deb) · [Linux x64 (ZIP)](https://github.com/KarlZeilhofer/qbomber/releases/download/v0.7.0/QBomber-0.7.0-Linux.zip)
-
-Unter Windows das ZIP vollständig entpacken und `qbomber.exe` starten. Unter Linux das DEB-Paket installieren oder die ZIP-Datei entpacken und `./qbomber` starten. Bei der ZIP-Version müssen das Programm und der Ordner `assets` nebeneinander liegen.
+![Hauptmenü mit Nickname und Spielmodi](https://raw.githubusercontent.com/KarlZeilhofer/qbomber/v0.8.0/docs/menu.jpg)
 
 ## Schnellstart
 
-Die vier **Pfeiltasten** bewegen die Auswahl in die jeweilige Richtung. **Tab** springt zum nächsten aktiven Element, **Umschalt+Tab** zum vorherigen. **Enter** bestätigt, **Esc** geht zurück. Links und rechts wechseln innerhalb einer Zeile oder zwischen den beiden Bereichen. Oben und unten behalten nach Möglichkeit die Spalte bei. Bei langen LAN-Listen blätterst du mit **Bild auf/ab**.
+- **Windows** – ZIP vollständig entpacken und `qbomber.exe` starten.
+- **Linux** – DEB installieren und QBomber im Startmenü öffnen. Alternativ das Linux-ZIP entpacken und im Spielordner `./qbomber` starten. Die Linux-Pakete wurden für Ubuntu 24.04 auf AMD64 gebaut.
+- **Browser** – Den Link des Hosts auf einem Rechner mit Tastatur öffnen. Die Seite läuft im LAN und benötigt keine Internetverbindung.
 
-- Im **Training** kannst du dich frei bewegen, Gegenstände ausprobieren und mit **R** neu starten. Hier navigierst du mit **Tab** und **Umschalt+Tab**, da die Pfeiltasten die Figur steuern.
-- **Strg+A** markiert die Eingabe, **Strg+V** fügt einen Namen oder eine LAN-Adresse ein. Unter **Einstellungen** kannst du Animationen und Partikel reduzieren.
-- **Lokal gegen Bots** öffnet eine lokale Lobby für eine Person. Standardmäßig füllen drei Bots die Runde auf vier Figuren auf.
-- **LAN-Spiel hosten** öffnet eine LAN-Lobby. Der Host wählt die Kapazität und kann Bots bis zu einer gewünschten Gesamtzahl auffüllen lassen.
-- **LAN-Spiel beitreten** sucht Hosts im LAN. Falls die Suche blockiert ist, die in der Host-Lobby angezeigte IPv4-Adresse direkt eingeben. Die Firewall des Hosts muss TCP 27640 erlauben. UDP 27641 dient der LAN-Suche. UDP 27640 ermöglicht flüssige Spielzustände, mit TCP als Rückfall.
-- Mit den **Pfeiltasten** frei bewegen, auch diagonal. Die Bombe wird mit **Strg links** mittig im Feld abgelegt, in dem deine Figur steht. **Shift links** zündet die älteste eigene Bombe, sobald der Fernzünder eingesammelt wurde. Beim Zuschauen wechselt die **Leertaste** die Figur.
-- **Tab gedrückt halten** zeigt die Statistik der aktuellen Lobby. Nach der Sterbeanimation am Rundenende erscheint sie automatisch für alle. Mit **Bild auf/ab** oder dem Mausrad blätterst du durch die Liste. Der Ping misst die Verbindung zum Host. Kills, Selbsttreffer und Siege bleiben bei einer Revanche erhalten. Bei Kettenreaktionen zählt der Besitzer der jeweiligen Bombe. Nur ein alleiniger Rundensieger erhält einen Sieg.
-- **Bombenkick** lässt eine Bombe beim geraden Anlaufen bis zum nächsten Hindernis gleiten. **Kistensprung** schubst eine Bombe über eine direkt dahinter stehende Kiste auf ein freies Feld. Mit beiden Items gleitet sie nach dem Sprung weiter. Zündzeit, Besitzer und Fernzünder bleiben erhalten.
-- Jede Runde erhält eine neue Zufallskarte. Wurmlöcher verbinden gleiche Buchstaben und Farben (**A–A**, **B–B**, je nach Kartengröße bis **F–F**). Beim Betreten springst du zum anderen Ende. Eine Bombe am Ausgang blockiert den Eingang. Items zeigen beim Aufsammeln ihre Wirkung. Feuer zerstört das erste Item im Weg und endet auf dessen Feld.
-- QBomber startet im randlosen Vollbild. **F11** schaltet in den Fenstermodus und wieder zurück. **Esc** öffnet während der Runde das Menü.
+Behalte beim Entpacken den gesamten Ordner. Der Host benötigt die Dateien beider Plattformen für die Downloads.
 
-Sobald der letzte Mensch ausscheidet, endet die Runde nach der Sterbeanimation. Mit **Enter** startet der Host die Revanche.
+Für eine schnelle Solorunde einen Nickname eingeben, **Lokal gegen Bots** wählen und **Runde starten**. Standardmäßig spielst du gegen drei Bots. Im **Training** kannst du die Steuerung und alle Gegenstände ausprobieren.
 
-Die Statuszeile zeigt die Bildrate und bei LAN-Gästen die Antwortzeit zum Host in Millisekunden.
+## LAN-Party starten
 
-Die LAN-Lobby füllt freie Plätze erst beim Rundenstart mit Bots. Gäste in laufenden Runden steigen bei der nächsten Runde ein. Eine Revanche verwendet die aktuelle Besetzung. Der Host wählt die Bot-Stufe **Locker**, **Normal** oder **Hart**. Alle Teilnehmer einer LAN-Runde benötigen dieselbe Protokollversion.
+1. **Host auf Linux oder Windows** – Nickname eingeben, **LAN-Spiel hosten** wählen, die maximale Spielerzahl festlegen und **Lobby öffnen**.
+2. **Link teilen** – In der Lobby **Link kopieren** wählen und die Adresse an die Mitspieler weitergeben.
+3. **Gäste im Browser** – Link öffnen, **Im Browser spielen** wählen, Nickname eingeben und **LAN-Spiel beitreten** bestätigen. Die Verbindung führt direkt zum Host.
+4. **Gäste mit installiertem Spiel** – **LAN-Spiel beitreten** wählen und den Host aus der Liste auswählen. Falls er fehlt, die IPv4-Adresse aus **IP kopieren** verwenden.
+5. **Runde starten** – Gäste wählen **Bereit**. Der Host legt bei Bedarf die Gesamtzahl und die Bot-Stufe fest und startet die Runde.
 
-![Lokale Runde mit drei Bots](https://raw.githubusercontent.com/KarlZeilhofer/qbomber/main/docs/arena.jpg)
+![Die Seite des LAN-Hosts mit Browserstart und Downloads](https://raw.githubusercontent.com/KarlZeilhofer/qbomber/v0.8.0/docs/lan.jpg)
+
+**Gesamtzahl mit Bots** zählt alle Figuren. Bei fünf Menschen und einem Ziel von acht fügt das Spiel drei Bots hinzu. Die Stufen heißen **Locker**, **Normal** und **Hart**. Wer während einer Runde beitritt, spielt ab der nächsten mit.
+
+Die Webseite startet mit der LAN-Lobby, bleibt während der Runden erreichbar und endet beim Verlassen der Sitzung. Lokale Bot-Spiele starten keinen Server. Im Browser kannst du einer LAN-Partie beitreten, trainieren oder gegen Bots spielen. Zum Hosten brauchst du die Desktop-Version.
+
+## Steuerung
+
+| Taste | Im Spiel |
+| --- | --- |
+| Pfeiltasten | Frei bewegen, auch diagonal |
+| Strg links | Bombe auf dem aktuellen Feld legen |
+| Umschalt links | Mit Fernzünder die älteste eigene Bombe zünden |
+| Tab halten | Spielstand, Ping, Kills, Selbsttreffer und Siege anzeigen |
+| Bild auf / ab oder Mausrad | Im Spielstand blättern |
+| Leertaste | Beim Zuschauen die Figur wechseln |
+| R | Training neu starten |
+| Esc | Rundenmenü öffnen |
+| F11 | In der Desktop-Version Vollbild wechseln |
+
+Im Menü navigierst du mit den **Pfeiltasten** oder **Tab** und **Umschalt+Tab**. **Enter** bestätigt den Nickname und setzt den Fokus auf die erste Spieloption. Erst ein weiteres Enter öffnet sie. **Esc** markiert die Zurück- oder Verlassen-Schaltfläche. Erneutes Esc lässt den Fokus dort. **Enter** bestätigt.
+
+Im Training steuern die Pfeiltasten die Figur. Für die Menüauswahl verwendest du dort Tab. Unter **Einstellungen** kannst du die Tasten neu belegen, die Lautstärke ändern und Effekte reduzieren.
+
+![Training mit Tastaturbelegung und sechs Gegenständen](https://raw.githubusercontent.com/KarlZeilhofer/qbomber/v0.8.0/docs/training.jpg)
+
+## Arena und Gegenstände
+
+Jede Runde beginnt auf einer neuen Zufallskarte. Ein Ring zieht sich um deine Figur zusammen. Du kannst dich sofort bewegen. Wurmlöcher verbinden gleiche Buchstaben und Farben. Eine Bombe am Ausgang blockiert den Eingang. Feuer zerstört den ersten Gegenstand auf seinem Weg und endet auf dessen Feld.
+
+| Gegenstand | Wirkung |
+| --- | --- |
+| Bombenlimit | Eine weitere Bombe gleichzeitig legen |
+| Tempo | Schneller laufen |
+| Reichweite | Längere Feuerstrahlen |
+| Fernzünder | Die älteste eigene Bombe vorzeitig zünden |
+| Bombenkick | Eine Bombe durch gerades Anlaufen bis zum nächsten Hindernis schieben |
+| Kistensprung | Eine Bombe über eine direkt dahinterliegende Kiste auf ein freies Feld schieben |
+
+Mit beiden Schubfähigkeiten gleitet die Bombe nach dem Sprung weiter. Besitzer und Zündzeit bleiben erhalten.
+
+![Rundenstart mit 64 Figuren und Markierung des eigenen Spielers](https://raw.githubusercontent.com/KarlZeilhofer/qbomber/v0.8.0/docs/arena.jpg)
+
+Wenn der letzte Mensch ausscheidet, endet die Runde nach der Sterbeanimation. Der Spielstand erscheint automatisch. Der Host kann **Revanche** oder **Zur Lobby** wählen. Kills, Selbsttreffer und Siege bleiben bei einer Revanche erhalten. Bei Kettenreaktionen zählt der Besitzer der jeweiligen Bombe.
+
+## Wenn der Beitritt scheitert
+
+Alle Rechner müssen sich im selben erreichbaren IPv4-Netz befinden. Verwende möglichst dieselbe Spielversion. Prüfe bei mehreren Netzwerkkarten, ob die angezeigte Adresse zum LAN der Mitspieler gehört.
+
+| Port am Host | Zweck |
+| --- | --- |
+| TCP 8000–8010 | Webseite, Downloads und WebSocket. Nur den im Link angezeigten Port freigeben. |
+| TCP 27640 | Desktop-Verbindung und Spielzustände bei fehlendem UDP |
+| UDP 27640 | Laufende Spielzustände für Desktop-Gäste |
+| UDP 27641 | Automatische Spielsuche im LAN |
+
+Verwende das Spiel in einem vertrauenswürdigen LAN. HTTP und WebSocket sind unverschlüsselt. Eine Portweiterleitung ins Internet ist nicht erforderlich.
+
+Die Browserfassung wurde mit Chromium und einem Linux-Host sowie einem Windows-Host unter Wine getestet. Ein Lasttest mit 64 gleichzeitigen Browsern steht aus.
 
 ## Bauen
+
+Der reine Desktop-Build unterstützt lokale Spiele und natives LAN. Für die integrierte Webseite mit beiden Downloads brauchst du das vollständige LAN-Paket weiter unten.
 
 Nach einem nativen Linux-Build erzeugt `sh build/deb.sh dist` das Debian-Paket mit Startmenüeintrag. Die Paketabhängigkeiten sind für den Release-Build auf Ubuntu 24.04 ausgelegt.
 
@@ -60,10 +113,16 @@ cmake --build build-win
 cpack --config build-win/CPackConfig.cmake -B dist
 ```
 
-`-DQBOMBER_BUILD_GAME=OFF` baut die Simulation und Netzwerktests ohne SDL. Die Pakete enthalten ein ruhiges Orchesterthema für das Menü, die Rundenmusik und sieben Soundeffekte. Jede Runde beginnt sofort mit aktiver Steuerung und neu gestarteter Orchestermusik. Zum Spielstand erklingt eine kurze Fanfare. Danach läuft die Menümusik weiter. Eine sofortige Revanche beendet die Fanfare. Die Audioassets werden beim Paketbau geprüft. QBomber läuft auch ohne Audiogerät.
+`-DQBOMBER_BUILD_GAME=OFF` baut die Simulation und Netzwerktests ohne SDL. QBomber läuft auch ohne Audiogerät.
+
+### LAN-Paket mit Browser, Linux und Windows
+
+Zuerst `build` für Linux und `build-win` für Windows wie oben konfigurieren. Unter Linux mit aktiviertem Emscripten SDK (getestet mit 7.0.5), Python 3 und MinGW-w64 erzeugt `packaging/update-downloads.sh` das vollständige LAN-Paket in `dist/`. CMake lädt CivetWeb und zlib beim Konfigurieren. Für die reine Browser-Kompilierung genügt `web/build.sh`.
+
+Die beiden Pakete enthalten jeweils beide Plattformprogramme und die gemeinsamen Spielressourcen. Der Host erstellt die Downloads bei der ersten Anfrage aus einer festen Dateiliste und hält sie bis zum Ende der Sitzung im Speicher. Beim Weitergeben die Ordnerstruktur vollständig erhalten.
 
 ## Lizenz
 
-QBomber steht unter der [MIT-Lizenz](LICENSE). Für die folgenden Drittkomponenten gelten die jeweils beigefügten Lizenzen.
+QBomber steht unter der [MIT-Lizenz](LICENSE). Herausgeber ist Karl Zeilhofer · zeilhofer@gmail.com.
 
-Die Lato-Schrift steht unter der SIL Open Font License. Siehe `assets/Lato-LICENSE.txt`. SDL2 wird unter der zlib-Lizenz verwendet. Siehe `assets/SDL2-LICENSE.txt`.
+Die Pakete enthalten die Lizenztexte für Lato (`assets/Lato-LICENSE.txt`), SDL2 (`assets/SDL2-LICENSE.txt`), CivetWeb (`CivetWeb-LICENSE.md`) und zlib (`web/zlib-LICENSE.txt`).

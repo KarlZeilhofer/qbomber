@@ -1,4 +1,9 @@
 #include "ui.hpp"
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#else
+#include "lan_web.hpp"
+#endif
 #include "session.hpp"
 #include "navigation.hpp"
 #include "materials.hpp"
@@ -27,7 +32,6 @@ constexpr std::array<std::string_view, 8> avatars{
 };
 constexpr std::array<std::string_view, 3> botLevels{"Locker", "Normal", "Hart"};
 constexpr std::array<std::string_view, 6> itemNames{"Bombenlimit", "Tempo", "Reichweite", "Fernzünder", "Bombenkick", "Kistensprung"};
-constexpr std::array<std::string_view, 6> bindings{"Hoch", "Runter", "Links", "Rechts", "Bombe", "Fernzünder"};
 constexpr std::array<SDL_Scancode, 6> defaultKeys{
     SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
     SDL_SCANCODE_LCTRL, SDL_SCANCODE_LSHIFT
@@ -44,10 +48,14 @@ SDL_Color tint(SDL_Color color, float scale) {
             static_cast<Uint8>(std::min(255.0f, color.b * scale)), color.a};
 }
 std::filesystem::path appPath() {
+#ifdef __EMSCRIPTEN__
+    return "/";
+#else
     char* path = SDL_GetBasePath();
     auto result = path ? std::filesystem::path(reinterpret_cast<const char8_t*>(path)) : std::filesystem::current_path();
     SDL_free(path);
     return result;
+#endif
 }
 std::filesystem::path preferencesPath() {
     char* path = SDL_GetPrefPath("QBomber", "QBomber");
@@ -221,13 +229,9 @@ private:
     }
 };
 
-struct Font {
+struct AlphaTexture {
     SDL_Texture* image{};
-    std::array<uint8_t, 224> advance{};
-    bool load(SDL_Renderer* renderer, const std::filesystem::path& path) {
-        std::ifstream in(path, std::ios::binary);
-        in.read(reinterpret_cast<char*>(advance.data()), advance.size());
-        constexpr int width = 16 * 56, height = 14 * 64;
+    bool loadMask(SDL_Renderer* renderer, std::istream& in, int width, int height) {
         std::vector<unsigned char> opacity(width * height);
         if (!in.read(reinterpret_cast<char*>(opacity.data()), opacity.size())) return false;
         std::vector<uint32_t> pixels(opacity.size());
@@ -238,7 +242,15 @@ struct Font {
         SDL_SetTextureBlendMode(image, SDL_BLENDMODE_BLEND);
         return true;
     }
-    ~Font() { if (image) SDL_DestroyTexture(image); }
+    ~AlphaTexture() { if (image) SDL_DestroyTexture(image); }
+};
+struct Font : AlphaTexture {
+    std::array<uint8_t, 224> advance{};
+    bool load(SDL_Renderer* renderer, const std::filesystem::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        in.read(reinterpret_cast<char*>(advance.data()), advance.size());
+        return loadMask(renderer,in,16*56,14*64);
+    }
 };
 int glyph(std::string_view text, size_t& cursor) {
     unsigned code = static_cast<unsigned char>(text[cursor++]);
@@ -256,10 +268,17 @@ struct App {
     SDL_Window* window;
     SDL_Renderer* renderer;
     Font regular, heavy;
+    // Lato Black at 328 px, rasterized as one word to preserve kerning.
+    AlphaTexture title;
+    static constexpr int titleWidth=1695, titleHeight=287, titleSplit=280;
     Materials materials;
     Audio audio;
     Preferences prefs;
     Session session;
+#ifndef __EMSCRIPTEN__
+    LanWeb web;
+    int webPort{};
+#endif
     Page page{Page::Welcome};
     ScreenState previous{ScreenState::Offline};
     bool running{true}, click{}, options{}, local{}, keyboardFocus{true};
@@ -288,7 +307,7 @@ struct App {
     std::vector<Elimination> eliminations;
     std::vector<uint32_t> livingIds;
     static constexpr double deathDuration = 1.45;
-    double watchAfter{}, showResultAt{}, lastPlacementSound{-10}, lastDeathSound{-10};
+    double roundStarted{-10}, watchAfter{}, showResultAt{}, lastPlacementSound{-10}, lastDeathSound{-10};
     bool resultPlayed{};
     int bind{-1}, offset{}, lobbyLimit{64}, spectator{};
     float mx{}, my{};
@@ -417,7 +436,7 @@ struct App {
         outline(l-4,t-4,c.w+8,c.h+8,alpha(gold,150));
         rect(l-3,t+c.h*.28f,4,c.h*.44f,gold);
     }
-    enum class ButtonStyle { Normal, Back };
+    enum class ButtonStyle { Normal, Back, Done };
     bool backButton(float x, float y, float w, std::string_view label, float h=47) {
         return button(x,y,w,label,false,true,h,ButtonStyle::Back);
     }
@@ -433,6 +452,12 @@ struct App {
             caption={255,220,215,255};
         }
         Control target{int(x+w/2),int(y+h/2),int(w),int(h),false,group};
+        // Resolve Esc on the visible layer only, including a newly opened menu.
+        if (escape && active && options==settingsLayer && style!=ButtonStyle::Normal) {
+            escape=false;
+            if (focus!=target) audio.play(Navigate);
+            setFocus(target);
+        }
         if (!prefs.calm && hot && options==settingsLayer) {
             if (hoverTarget!=target) { hoverTarget=target; hoverSince=time; }
             hoverSeen=true;
@@ -487,6 +512,50 @@ struct App {
         rect(x,y,w,34,held ? mint : panel);
         outline(x,y,w,34,held ? mint : edge);
         centered(x+w/2,y+6,shortLabel(keyName(key),15,w-8),15,held ? base : ink,true);
+    }
+    void arrow(float x,float y,int direction,float radius,SDL_Color color) {
+        constexpr int dx[]{0,0,-1,1}, dy[]{-1,1,0,0};
+        auto stroke=[&](float a,float b,float c,float d) {
+            line(x+a*dx[direction]-b*dy[direction],y+a*dy[direction]+b*dx[direction],
+                 x+c*dx[direction]-d*dy[direction],y+c*dy[direction]+d*dx[direction],color);
+        };
+        for (int i=-1;i<=1;++i) {
+            stroke(-radius,i,radius,i);
+            for (int sign:{-1,1}) stroke(radius+i,0,i,sign*radius);
+        }
+    }
+    void keyboard(float left,float top,bool edit=false) {
+        const auto* state=SDL_GetKeyboardState(nullptr);
+        constexpr int columns[]{1,1,0,2};
+        for (int i=0;i<6;++i) {
+            bool action=i>=4;
+            float x=left+(action?0:296+68*columns[i]), y=top+((i==0 || i==5)?0:60);
+            float w=action?126:56, h=46;
+            if (edit && pressed(x,y,w,h)) bind=i;
+            bool waiting=edit && bind==i;
+            auto key=prefs.keys[i];
+            bool down=state[key] && options==edit && !keyboardFocus;
+            bool hot=edit && hovered(x,y,w,h);
+            SDL_Color fg=waiting || down?base:ink;
+            rect(x,y+5,w,h,down?base:edge);
+            if (down) y+=4;
+            rect(x,y,w,h,waiting?gold:down?mint:tint(panel,hot?1.65f:1.2f));
+            outline(x,y,w,h,hot?mint:muted);
+            bool custom=!action && key!=defaultKeys[i];
+            float cx=x+w/2, cy=y+h/2;
+            if (waiting) centered(cx,y+8,"...",19,fg,true);
+            else if (key>=SDL_SCANCODE_RIGHT && key<=SDL_SCANCODE_UP) {
+                int dir=key==SDL_SCANCODE_RIGHT?3:key==SDL_SCANCODE_LEFT?2:key==SDL_SCANCODE_DOWN?1:0;
+                arrow(cx,cy+(custom?6:0),dir,custom?7:10,fg);
+            } else {
+                auto name=key==SDL_SCANCODE_LCTRL?"Strg":key==SDL_SCANCODE_LSHIFT?"Shift":keyName(i);
+                int size=action?19:15;
+                centered(cx,cy+(custom?6:0)-size*.65f,shortLabel(name,size,w-6),size,fg,true);
+            }
+            if (custom && !waiting) arrow(cx,y+9,i,4,down?base:mint);
+            if (i==4) charge(x+w+37,cy+2,51,100);
+            if (i==5) itemIcon(x+w+20,cy-17,34,Remote);
+        }
     }
     void pilot(float x, float y, float side, uint8_t design, Direction facing, bool own, bool moving = false) {
         SDL_Color shell = paints[design % paints.size()];
@@ -677,6 +746,7 @@ struct App {
 
     void trackRound(const Arena& a, bool fresh) {
         if (fresh) {
+            roundStarted=time;
             eliminations.clear();
             livingIds.clear();
             watchAfter=showResultAt=0;
@@ -761,16 +831,21 @@ struct App {
             text(246,24,page==Page::Lobby?"Lobby":page==Page::Browse?"LAN-Suche":
                 page==Page::Practice?"Training":"Spiel erstellen",18,mint,true);
         }
-        if (page==Page::Welcome && backButton(864,20,137,"Beenden",39)) requestQuit();
+        if (page==Page::Welcome && backButton(864,20,136,"Beenden",40)) requestQuit();
         if (button(1015,20,153,"Einstellungen",false,true,39)) openOptions();
+        if (page==Page::Welcome) return;
         rect(-inset,702,canvasWidth,58,alpha(base,237));
         line(-inset,702,W+inset,702,edge);
-        if (page==Page::Practice) {
-            text(32,719,"Spieltasten  Bewegen     ·     Tab  Menüauswahl     ·     R  Neu starten     ·     Esc  Zurück",17,ink,true);
-        } else {
-            text(32,719,"Pfeiltasten  Auswahl     ·     Tab  Weiter     ·     Umschalt + Tab  Zurück     ·     Enter  Bestätigen",16,ink,true);
-            text(1015,719,page==Page::Welcome?"Esc  Beenden":"Esc  Zurück",16,muted,true);
-        }
+        auto hint=[&](float x,std::string_view key,std::string_view label) {
+            rect(x,714,62,32,panel);
+            outline(x,714,62,32,edge);
+            centered(x+31,719,key,16,ink,true);
+            text(x+74,719,label,16,muted,true);
+        };
+        hint(32,"Tab","Auswahl");
+        if (page==Page::Practice) hint(206,"R","Neustart");
+        else hint(206,"Enter","OK");
+        hint(1015,"Esc","Zurück");
     }
     void route(Page next) {
         if (page==Page::Welcome && next!=Page::Welcome) homeFocus=focus;
@@ -801,7 +876,7 @@ struct App {
         practiceBomb=practiceRemote=false;
     }
     void training() {
-        if (backButton(32,94,123,"Zurück",40) || escape) { route(Page::Welcome); return; }
+        if (backButton(32,94,123,"Zurück",40)) { route(Page::Welcome); return; }
         auto& a=practice.arena;
         auto& f=a.fighters.front();
         if (!options) {
@@ -831,39 +906,61 @@ struct App {
         for (auto& b:a.flames) fire(left+b.cell.x*cell,top+b.cell.y*cell,cell,b.life,b.links,b.distance);
         if (f.alive) pilot(left+position(f).x*cell,top+position(f).y*cell,cell*.91f,f.avatar,f.facing,true,f.moving);
         else shatter({f,respawnAt?respawnAt-1.5:time},left+position(f).x*cell,top+position(f).y*cell,cell);
-        text(55,632,!f.alive?"Neuer Versuch ...":f.pickupSerial?std::string(itemNames[f.pickup-ExtraBomb])+" eingesammelt":"Der Fernzünder ist schon aktiv.",17,mint,true);
-        text(654,102,"Steuerung",32,ink,true);
-        text(177,106,"Weiche dem Feuer aus. Wer zuletzt steht, gewinnt.",16,muted,true);
-        for (int i=0;i<6;++i) {
-            float x=656+(i%2)*265, y=161+(i/2)*45;
-            keycap(x,y,110,i,SDL_GetKeyboardState(nullptr)[prefs.keys[i]]);
-            constexpr std::array<std::string_view,6> actions{"Nach oben","Nach unten","Nach links","Nach rechts","Bombe legen","Fernzünder"};
-            text(x+121,y+6,actions[i],17,ink,true);
+        if (f.alive) {
+            Tile item=f.pickupSerial?Tile(f.pickup):Remote;
+            itemIcon(55,628,32,item);
+            text(99,632,itemNames[item-ExtraBomb],17,mint,true);
         }
+        text(654,102,"Steuerung",32,ink,true);
+        keyboard(656,166);
         text(654,318,"Gegenstände",26,ink,true);
-        constexpr std::array<std::string_view,6> tips{"Eine weitere Bombe gleichzeitig legen","Schneller laufen","Längere Feuerstrahlen","Die älteste eigene Bombe zünden","Bomben durch Anlaufen wegschieben","Bomben über eine Kiste schieben"};
         for (int i=0;i<6;++i) {
-            float y=366+i*43;
-            itemIcon(656,y,30,Tile(ExtraBomb+i));
-            text(699,y+4,itemNames[i],16,ink,true);
-            text(836,y+4,tips[i],16,muted);
+            float x=656+(i%2)*265, y=378+(i/2)*74;
+            itemIcon(x,y,44,Tile(ExtraBomb+i));
+            text(x+59,y+10,itemNames[i],18,ink,true);
         }
         pendingDefault=true;
         if (button(894,634,270,"Neu starten",true,true,43)) startPractice();
     }
     void welcome() {
         constexpr float left=694,w=462;
-        text(left,102,"Q",82,mint,true);
-        text(left+width("Q",82,true)-1,102,"BOMBER",82,ink,true);
-        rect(left+2,208,54,3,gold);
-        text(left+73,198,"LOKAL    /    LAN    ·    2 BIS 64 SPIELER",16,muted,true);
+        if (title.image) {
+            auto part=[&](int start,int end,SDL_Color color) {
+                SDL_Rect src{start,0,end-start,titleHeight};
+                SDL_FRect dst{left+inset-3+start*.25f,140,(end-start)*.25f,titleHeight*.25f};
+                SDL_SetTextureColorMod(title.image,color.r,color.g,color.b);
+                SDL_RenderCopyF(renderer,title.image,&src,&dst);
+            };
+            part(0,titleSplit,mint);
+            part(titleSplit,titleWidth,ink);
+        } else centered(left+w/2,120,"QBOMBER",82,ink,true);
         text(left,257,"Nickname",18,ink,true);
-        field(left,288,w,prefs.name,"Dein Name im Spiel");
+        field(left,288,w,prefs.name,"");
         bool named=prefs.name.find_first_not_of(' ')!=std::string::npos;
-        if (button(left,370,w,"Lokal gegen Bots",true,named,55) || (enter && named && !options)) {
+        bool confirmName=enter && named && !options;
+#ifdef __EMSCRIPTEN__
+        bool connecting=session.state()==ScreenState::Connecting;
+        if (button(left,370,w,connecting?"Verbinde ...":"LAN-Spiel beitreten",true,named && !connecting,55)) {
+            local=false;
+            session.join("",prefs.name,uint8_t(prefs.avatar));
+            return;
+        }
+        if (confirmName && !connecting) setFocus(controls.back());
+        if (!session.error().empty()) text(left,645,session.error(),16,red,false,w);
+        if (button(left,440,w,"Lokal gegen Bots",false,named,49)) {
+            local=true;
+            if (session.local(prefs.name,uint8_t(prefs.avatar))) route(Page::Lobby);
+            return;
+        }
+#else
+        if (button(left,370,w,"Lokal gegen Bots",true,named,55)) {
             prefs.save(); local=true; lobbyLimit=64;
             if (session.local(prefs.name,uint8_t(prefs.avatar),lobbyLimit)) route(Page::Lobby);
             return;
+        }
+        if (confirmName) {
+            prefs.save();
+            setFocus(controls.back());
         }
         if (button(left,440,w,"LAN-Spiel hosten",false,named,49)) {
             prefs.save(); local=false; route(Page::Setup); return;
@@ -871,18 +968,13 @@ struct App {
         if (button(left,504,w,"LAN-Spiel beitreten",false,named,49)) {
             prefs.save(); openBrowse(); return;
         }
-        if (button(left,586,w,"Training und Spielregeln",false,true,45)) {
+#endif
+        if (button(left,586,w,"Training",false,true,45)) {
             route(Page::Practice); startPractice(); return;
         }
-        if (!named) text(left,649,"Gib einen Namen ein, um eine Runde zu starten.",16,gold);
-        else text(left,649,"Ohne Konto  ·  Spielbereit ohne Internet.",16,muted);
-        rect(30,631,603,49,alpha(base,224));
-        text(46,645,"Pfeiltasten  Bewegen",16,ink,true);
-        text(222,645,keyName(4)+"  Bombe",16,mint,true,186);
-        text(413,645,keyName(5)+"  Fernzünder",16,gold,true,211);
     }
     void setup() {
-        if (backButton(32,96,116,"Zurück") || escape) { route(Page::Welcome); return; }
+        if (backButton(32,96,116,"Zurück")) { route(Page::Welcome); return; }
         text(256,154,"LAN-Spiel hosten",45,ink,true);
         text(256,221,"Dein Spiel erscheint automatisch in der LAN-Suche.",22,muted);
         card(256,277,688,234);
@@ -894,13 +986,17 @@ struct App {
         pendingDefault=true;
         if (button(596,537,348,"Lobby öffnen",true,true,54) || (enter && !options)) {
             if (session.host(prefs.name, static_cast<uint8_t>(prefs.avatar), lobbyLimit)) {
-                hostAddresses = session.addresses(); route(Page::Lobby);
+                hostAddresses = session.addresses();
+#ifndef __EMSCRIPTEN__
+                webPort=web.start(appPath());
+#endif
+                route(Page::Lobby);
             }
         }
         if (!session.error().empty()) text(257,607,session.error(),18,red,false,690);
     }
     void browse() {
-        if (backButton(32,96,116,"Zurück") || escape) { session.leave(); route(Page::Welcome); return; }
+        if (backButton(32,96,116,"Zurück")) { session.leave(); route(Page::Welcome); return; }
         text(32,155,"LAN-Spiele",45,ink,true);
         text(34,215,"Spiele im selben Netzwerk erscheinen automatisch.",20,muted);
         card(32,272,731,366);
@@ -970,7 +1066,7 @@ struct App {
         text(x,y+21,value,26,c,true);
     }
     void lobby() {
-        if (backButton(32,96,180,"Lobby verlassen") || escape) { session.leave(); route(Page::Welcome); return; }
+        if (backButton(32,96,180,"Lobby verlassen")) { session.leave(); route(Page::Welcome); return; }
         text(32,156,local ? "Lokal gegen Bots" : "LAN-Lobby",44,ink,true);
         const auto& members = session.members();
         int humans = static_cast<int>(members.size());
@@ -1035,6 +1131,7 @@ struct App {
             for (size_t i=0;i<botLevels.size();++i)
                 if (button(827+107.0f*i,549,103,botLevels[i],i==difficulty,target>0,34))
                     session.setDifficulty(static_cast<Difficulty>(i));
+#ifndef __EMSCRIPTEN__
             if (!local && !hostAddresses.empty()) {
                 auto hostAddr = hostAddresses.front();
                 text(754,111,hostAddr,16,mint,true,265);
@@ -1042,6 +1139,14 @@ struct App {
                     flash(SDL_SetClipboardText(hostAddr.c_str())==0?"IP-Adresse kopiert.":"Kopieren fehlgeschlagen.");
                 }
             }
+            if (!local && webPort && !hostAddresses.empty()) {
+                auto url="http://"+hostAddresses.front()+":"+std::to_string(webPort);
+                text(754,158,url,17,mint,true,250);
+                if (button(1007,151,145,"Link kopieren",false,true,32)) {
+                    flash(SDL_SetClipboardText(url.c_str())==0?"Link kopiert.":"Kopieren fehlgeschlagen.");
+                }
+            } else if (!local) text(754,158,"Webseite nicht verfügbar",16,gold);
+#endif
             if (!session.canStart()) text(729,585,humans<2 && !target?"Warte auf Mitspieler oder füge Bots hinzu.":"Warte auf die Bereitschaft der Mitspieler.",15,gold,true);
             pendingDefault=session.canStart();
             if (button(729,611,418,"Runde starten",true,session.canStart(),47) ||
@@ -1140,6 +1245,32 @@ struct App {
             }
         }
         charge(px,py,tileSize,bomb.fuse);
+    }
+    void locatePlayer(float cx,float cy,float tileSize) {
+        double age=time-roundStarted;
+        if (age>=1.8) return;
+        float progress=prefs.calm?1.f:ease(age,.86);
+        float radius=tileSize*(.72f+3.4f*(1-progress));
+        float opacity=1-ease(age-1.15,.65);
+        // Keep the space above the pilot clear for the nickname.
+        for (int quadrant=0;quadrant<4;++quadrant) {
+            float angle=(quadrant+.5f)*1.57079633f;
+            for (int stroke=-3;stroke<=3;++stroke) {
+                SDL_FPoint arc[25];
+                for (int i=0;i<25;++i) {
+                    float a=angle+(i-12)*.042f;
+                    arc[i]={cx+inset+(radius+stroke)*std::cos(a),cy+(radius+stroke)*std::sin(a)};
+                }
+                bool rim=std::abs(stroke)>1;
+                color(alpha(rim?base:mint,int((rim?150:255)*opacity)));
+                SDL_RenderDrawLinesF(renderer,arc,25);
+            }
+            float dx=std::cos(angle),dy=std::sin(angle);
+            for (int j=0;j<10;++j) {
+                float x=cx+dx*(radius+6+j),y=cy+dy*(radius+6+j);
+                line(x-dy*j,y+dx*j,x+dy*j,y-dx*j,alpha(gold,int(255*opacity)));
+            }
+        }
     }
     void match() {
         const Arena& a = session.arena();
@@ -1276,6 +1407,8 @@ struct App {
                 text(labelLeft,py-tileSize*.93f,label,13,mine?mint:ink,true,labelWidth);
             }
         }
+        if (own && own->alive && !a.finished)
+            locatePlayer(x+focus.x*tileSize,y+focus.y*tileSize,tileSize);
         for (const Elimination& e : eliminations) {
             auto pos=position(e.fighter);
             shatter(e,x+pos.x*tileSize,y+pos.y*tileSize,tileSize);
@@ -1354,7 +1487,8 @@ struct App {
         pendingDefault=true;
         text(left,84,"Einstellungen",35,ink,true);
         text(left,671,"QBomber " QB_VERSION "     ·     Herausgeber   " QB_PUBLISHER,15,muted,true);
-        if (button(mid+65,616,205,"Fertig",true,true,41)) { closeOptions(); return; }
+        if (button(mid+65,616,205,"Fertig",true,true,41,
+                   page==Page::Match?ButtonStyle::Normal:ButtonStyle::Done)) { closeOptions(); return; }
         auto volume = [&](float y,std::string_view label,int& value) {
             text(left,y+8,label,20,ink,true);
             if (button(mid+2,y,42,"-",false,value>0,37)) value=std::max(0,value-10);
@@ -1369,12 +1503,8 @@ struct App {
         if (button(mid+107,287,101,prefs.calm?"An":"Aus",false,true,37)) prefs.calm=!prefs.calm;
         line(left,336,mid+270,336,edge);
         text(left,348,"Tastenbelegung",23,ink,true);
-        for (int i=0;i<6;++i) {
-            float x=left+(i/3)*268, y=398+(i%3)*49;
-            text(x,y+7,bindings[i],17,muted);
-            if (button(x+93,y,158,bind==i?"Taste drücken":keyName(i),bind==i,true,36)) bind=i;
-        }
-        if (button(left,555,251,"Standard wiederherstellen",false,true,39)) {prefs.keys=defaultKeys; bind=-1;}
+        keyboard(mid-244,402,true);
+        if (button(left,555,251,"Zurücksetzen",false,true,39)) {prefs.keys=defaultKeys; bind=-1;}
         if (!audio.status().empty()) text(mid+1,573,audio.status(),15,gold,false,269);
         if (page==Page::Match) {
             bool toLobby=session.hosting() && session.state()==ScreenState::Result;
@@ -1471,13 +1601,13 @@ struct App {
                 continue;
             }
             if (key==SDL_SCANCODE_ESCAPE) {
-                audio.play(Navigate);
-                if (options) closeOptions();
-                else if (page==Page::Match) openOptions();
-                else if (page==Page::Welcome) requestQuit();
-                else escape=true;
+                mouseMode=activate=enter=click=false;
+                if (!options && page==Page::Match && !(resultPlayed && session.hosting()))
+                    openOptions();
+                escape=true;
                 continue;
             }
+            if (escape) continue;
             if (page==Page::Match && !options && !resultPlayed && key==SDL_SCANCODE_TAB) {
                 selectOwnScorePage(session.arena());
                 continue;
@@ -1547,6 +1677,12 @@ struct App {
         if (!introDone && intro==1) { introDone=true; audio.start(); }
         session.update(dt,direction(),!options && bombPressed,!options && remotePressed);
         ScreenState current=session.state();
+#ifndef __EMSCRIPTEN__
+        if (webPort && (local || !session.hosting())) {
+            web.stop();
+            webPort=0;
+        }
+#endif
         if (current!=previous) {
             if (current==ScreenState::Lobby) route(Page::Lobby);
             if (current==ScreenState::Playing || current==ScreenState::Result) {
@@ -1560,7 +1696,11 @@ struct App {
             if (current==ScreenState::Offline && previous!=ScreenState::Offline &&
                 !session.error().empty()) {
                 if (options) closeOptions();
+#ifdef __EMSCRIPTEN__
+                route(Page::Welcome);
+#else
                 route(Page::Browse); session.scan(true);
+#endif
             }
             previous=current;
         }
@@ -1592,7 +1732,7 @@ struct App {
             }
         }
         bool captured=options, pendingClick=click;
-        if (captured) click=escape=false;
+        if (captured) click=false;
         controls.clear(); defaultFocus.reset(); group=0;
         settingsLayer=hoverSeen=false;
         background();
@@ -1642,9 +1782,15 @@ int run(int argc, char** argv) {
     SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_BLEND);
     int status=0;
     {
+#ifdef __EMSCRIPTEN__
+        static App app(window,renderer);
+#else
         App app(window,renderer);
+#endif
         auto assets=appPath()/"assets";
         app.loadArt(assets/"arena.bmp");
+        std::ifstream mask(assets/"title.mask",std::ios::binary);
+        app.title.loadMask(renderer,mask,App::titleWidth,App::titleHeight);
         auto iconPath=(assets/"icon.bmp").u8string();
         if (auto* icon=SDL_LoadBMP(reinterpret_cast<const char*>(iconPath.c_str()))) {
             SDL_SetWindowIcon(window,icon);
@@ -1655,8 +1801,12 @@ int run(int argc, char** argv) {
             status=1;
         } else {
             app.audio.open(assets);
+#ifdef __EMSCRIPTEN__
+            app.prefs.fullscreen=false;
+#else
             app.nativeFade=!app.prefs.calm && SDL_SetWindowOpacity(window,0.f)==0;
             app.setFullscreen(app.prefs.fullscreen);
+#endif
             app.updateCanvas();
             app.backdrop();
             SDL_RenderPresent(renderer);
@@ -1668,6 +1818,19 @@ int run(int argc, char** argv) {
                 app.session.local(app.prefs.name,static_cast<uint8_t>(app.prefs.avatar));
                 app.route(Page::Lobby);
             }
+#ifdef __EMSCRIPTEN__
+            emscripten_set_main_loop([] {
+                static double last=emscripten_get_now();
+                double now=emscripten_get_now();
+                app.frame(std::min(.2,(now-last)/1000));
+                last=now;
+                if (!app.running) {
+                    emscripten_cancel_main_loop();
+                    app.session.leave();
+                    EM_ASM({ location.replace('/'); });
+                }
+            },0,1);
+#else
             SDL_RendererInfo info{};
             SDL_GetRendererInfo(renderer,&info);
             auto last=SDL_GetPerformanceCounter();
@@ -1684,6 +1847,7 @@ int run(int argc, char** argv) {
                 }
             }
             app.prefs.save();
+#endif
         }
     }
     SDL_DestroyRenderer(renderer);

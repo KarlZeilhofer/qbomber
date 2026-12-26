@@ -1,4 +1,7 @@
 #include "session.hpp"
+#ifdef __EMSCRIPTEN__
+#include "browser.hpp"
+#endif
 #include "socket.hpp"
 #include "wire.hpp"
 
@@ -64,9 +67,14 @@ struct Link {
         if (failed || !connectReady()) return;
         while (!pending.empty()) {
             const auto& data = pending.front().bytes;
+#ifdef __EMSCRIPTEN__
+            int amount = browserSend(data.data()+sent,data.size()-sent);
+            if (!amount) break;
+#else
             int amount = ::send(socket.get(), reinterpret_cast<const char*>(data.data() + sent),
                                 static_cast<int>(data.size() - sent), net::sendFlags);
             if (amount < 0 && net::blocked()) break;
+#endif
             if (amount <= 0) { failed = true; return; }
             sent += amount;
             if (sent == data.size()) { pending.pop_front(); sent = 0; }
@@ -79,8 +87,13 @@ struct Link {
         if (failed || closing || !connectReady()) return;
         std::array<uint8_t, 8192> bytes{};
         for (int attempt = 0; attempt < 8; ++attempt) {
+#ifdef __EMSCRIPTEN__
+            int amount = browserRead(bytes.data(),bytes.size());
+            if (!amount) return;
+#else
             int amount = recv(socket.get(), reinterpret_cast<char*>(bytes.data()), static_cast<int>(bytes.size()), 0);
             if (amount < 0 && net::blocked()) return;
+#endif
             if (amount <= 0) { failed = true; return; }
             lastSeen = now;
             buffer.insert(buffer.end(), bytes.begin(), bytes.begin() + amount);
@@ -179,6 +192,9 @@ struct Session::Impl {
     }
 
     void clear() {
+#ifdef __EMSCRIPTEN__
+        browserClose();
+#endif
         ping.reset();
         heartbeatSent={};
         listener.reset(); search.reset(); advertisement.reset(); realtime.reset();
@@ -420,7 +436,11 @@ struct Session::Impl {
     }
 
     void clientNetwork() {
+#ifdef __EMSCRIPTEN__
+        if (screen==ScreenState::Offline) return;
+#else
         if (!server.socket) return;
+#endif
         server.read(now, [&](Reader& in) { clientPacket(in); });
         if (server.failed || now - server.lastSeen > (ownId ? 8.0 : 4.0)) {
             if (error.empty()) error = ownId ? "Verbindung zum Host getrennt." : "Host nicht erreichbar. IP, Port und Firewall prüfen.";
@@ -435,6 +455,9 @@ struct Session::Impl {
             heartbeat.u16(ping ? std::clamp(*ping, 0, 65534) : UINT16_MAX);
             server.queue(std::move(heartbeat));
         }
+#ifdef __EMSCRIPTEN__
+        return;
+#endif
         if (now >= nextRegistration) {
             nextRegistration = now + 0.6;
             // If UDP disappears, stop registering briefly so the host resumes TCP snapshots.
@@ -584,6 +607,14 @@ bool Session::host(std::string name, uint8_t avatar, int limit, uint16_t port) {
 
 bool Session::join(const std::string& address, std::string name, uint8_t avatar) {
     leave();
+#ifdef __EMSCRIPTEN__
+    name = wire::nickname(std::move(name));
+    if (name.empty()) return false;
+    Link& link = p->server;
+    link.lastSeen = p->now;
+    browserConnect();
+    p->screen = ScreenState::Connecting;
+#else
     auto destination = parseAddress(address);
     name = wire::nickname(std::move(name));
     if (!destination) { p->error = "Bitte eine IPv4-Adresse oder IPv4-Adresse:Port eingeben."; return false; }
@@ -602,6 +633,7 @@ bool Session::join(const std::string& address, std::string name, uint8_t avatar)
     link.connecting = result != 0;
     p->screen = ScreenState::Connecting;
     p->realtime = net::open(SOCK_DGRAM);
+#endif
     auto out = message(Hello);
     out.u16(version); out.text(name); out.u8(avatar % 8);
     link.queue(std::move(out));
@@ -628,7 +660,11 @@ void Session::update(double dt, Direction direction, bool bomb, bool remote) {
         }
     }
     for (Link& link : p->clients) link.flush();
+#ifdef __EMSCRIPTEN__
+    if (!p->owner && p->screen!=ScreenState::Offline) p->server.flush();
+#else
     if (p->server.socket) p->server.flush();
+#endif
 }
 
 void Session::scan(bool enabled) {
