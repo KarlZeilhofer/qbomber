@@ -31,7 +31,7 @@ constexpr std::array<std::string_view, 8> avatars{
     "Moos", "Glut", "Kobalt", "Koralle", "Orbit", "Komet", "Frost", "Kupfer"
 };
 constexpr std::array<std::string_view, 3> botLevels{"Locker", "Normal", "Hart"};
-constexpr std::array<std::string_view, 6> itemNames{"Bombenlimit", "Tempo", "Reichweite", "Fernzünder", "Bombenkick", "Kistensprung"};
+constexpr std::array<std::string_view, 7> itemNames{"Bombenlimit", "Tempo", "Reichweite", "Fernzünder", "Bombenkick", "Bombensprung", "Gasbombe"};
 constexpr std::array<SDL_Scancode, 6> defaultKeys{
     SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
     SDL_SCANCODE_LCTRL, SDL_SCANCODE_LSHIFT
@@ -68,6 +68,7 @@ struct Preferences {
     std::filesystem::path path{preferencesPath()};
     std::string name;
     int avatar{}, effects{100}, music{100};
+    GameOptions rules;
     bool fullscreen{true}, calm{};
     std::array<SDL_Scancode, 6> keys{defaultKeys};
     void load() {
@@ -85,17 +86,18 @@ struct Preferences {
         bool storedMode;
         if (in >> storedMode) fullscreen = storedMode;
         if (!(in >> audioRevision) && effects == 70 && music == 38) effects = music = 100;
-        in >> calm;
+        in >> calm >> rules.dropLoot >> rules.tunnelPercent;
+        rules.tunnelPercent=(std::clamp(rules.tunnelPercent,0,25)+2)/5*5;
     }
     void save() const {
         std::ofstream out(path);
         out << std::quoted(name) << ' ' << avatar << ' ' << effects << ' ' << music << " 0";
         for (auto key : keys) out << ' ' << key;
-        out << ' ' << fullscreen << " 1 " << calm << "\n";
+        out << ' ' << fullscreen << " 1 " << calm << ' ' << rules.dropLoot << ' ' << rules.tunnelPercent << "\n";
     }
 };
 
-enum Cue { Music, Place, Blast, Finish, Pickup, Death, Navigate, Confirm, Battle, CueCount };
+enum Cue { Music, Place, Blast, Finish, Pickup, Death, Navigate, Confirm, Battle, Fanfare, CueCount };
 class Audio {
     // All assets are authored at 32 kHz. Let SDL convert the mixed stream
     // for the output device instead of resampling several minutes at startup.
@@ -110,8 +112,8 @@ public:
         device_ = SDL_OpenAudioDevice(nullptr, 0, &desired, &format_, 0);
         if (!device_) return;
         constexpr std::array filenames{"music.wav", "place.wav", "blast.wav", "finish.wav", "pickup.wav",
-            "death.wav", "nav.wav", "confirm.wav", "battle.wav"};
-        for (size_t i = 0; i < clips_.size(); ++i) load(path / filenames[i], clips_[i]);
+            "death.wav", "nav.wav", "confirm.wav", "battle.wav", "fanfare.wav"};
+        for (size_t i = 0; i < filenames.size(); ++i) load(path / filenames[i], clips_[i]);
     }
     void start() {
         if (device_) SDL_PauseAudioDevice(device_,0);
@@ -129,6 +131,12 @@ public:
         SDL_UnlockAudioDevice(device_);
     }
     enum class MusicMode { Menu, Round, Result };
+    void stopFanfare() {
+        if (!device_) return;
+        SDL_LockAudioDevice(device_);
+        voices_.back()={};
+        SDL_UnlockAudioDevice(device_);
+    }
     void setMusic(MusicMode mode) {
         if (!device_) return;
         SDL_LockAudioDevice(device_);
@@ -139,14 +147,17 @@ public:
             battleMix_=0;
             if (clips_[Finish].empty() || effects_==0) mode=MusicMode::Menu;
         }
+        voices_.back()={};
         mode_=mode;
         SDL_UnlockAudioDevice(device_);
     }
     void play(size_t clip, float gain=1.0f, float pan=0.0f) {
         if (!device_ || clips_[clip].empty()) return;
         SDL_LockAudioDevice(device_);
-        auto voice = std::ranges::find_if(voices_, [](const Voice& v) { return !v.clip; });
-        if (voice == voices_.end()) voice = voices_.begin();
+        // Reserve the last channel for the five-second gas countdown.
+        auto end = voices_.end()-1;
+        auto voice = clip==Fanfare ? end : std::find_if(voices_.begin(),end, [](const Voice& v) { return !v.clip; });
+        if (voice == end && clip!=Fanfare) voice = voices_.begin();
         *voice = {clip, 0, {gain*(1-std::max(0.0f,pan)), gain*(1+std::min(0.0f,pan))}};
         SDL_UnlockAudioDevice(device_);
     }
@@ -158,7 +169,7 @@ private:
     SDL_AudioDeviceID device_{};
     SDL_AudioSpec format_{};
     std::array<std::vector<float>, CueCount> clips_;
-    std::array<Voice, 8> voices_{};
+    std::array<Voice, 9> voices_{};
     size_t musicPosition_{}, battlePosition_{}, finishPosition_{};
     MusicMode mode_{MusicMode::Menu};
     float battleMix_{};
@@ -213,7 +224,7 @@ private:
                 float mix=self.battleMix_;
                 if (mix<1) value+=(1-mix)*nextSample(self.clips_[Music],self.musicPosition_);
                 if (mix>0) value+=mix*nextSample(self.clips_[Battle],self.battlePosition_);
-                value*=self.music_;
+                value*=self.music_*(self.voices_.back().clip ? .35f : 1.f);
             }
             for (Voice& voice : self.voices_) {
                 if (!voice.clip) continue;
@@ -283,6 +294,7 @@ struct App {
     ScreenState previous{ScreenState::Offline};
     bool running{true}, click{}, options{}, local{}, keyboardFocus{true};
     bool enter{}, escape{}, bombPressed{}, remotePressed{}, nextSpectator{};
+    bool gasPlaced{};
     Game practice;
     double practiceTime{}, respawnAt{}, pageSince{}, focusSince{}, startup{}, quitSince{-1};
     bool practiceBomb{}, practiceRemote{}, nativeFade{}, introDone{};
@@ -319,7 +331,6 @@ struct App {
     std::string address, notice;
     uint32_t seenRound{}, lastPlaced{}, lastBlast{};
     std::vector<std::string> hostAddresses;
-    std::vector<std::pair<uint32_t, SDL_FPoint>> drawn;
 
     App(SDL_Window* w, SDL_Renderer* r) : window(w), renderer(r) { prefs.load(); }
 
@@ -598,7 +609,7 @@ struct App {
     void tile(float x, float y, float size, Tile t, int tx, int ty) {
         materials.draw(renderer,t==Wall?2:t==Crate?3:(tx+ty)%2,x+inset,y,size);
         if (isTunnel(t)) {
-            auto tunnel = paints[t-TunnelA];
+            auto tunnel = paints[(t-TunnelA)%paints.size()];
             rect(x+1,y+1,size-2,size-2,tint(tunnel,.22f));
             outline(x+2,y+2,size-4,size-4,tint(tunnel,.70f));
             oval(x+size*.5f,y+size*.51f,size*.43f,size*.41f,tint(tunnel,.50f));
@@ -659,6 +670,11 @@ struct App {
             }
             oval(x+.5f*side,y+.23f*side,.125f*side,.125f*side,hue);
             break;
+        case Gas:
+            for (float dx : {-.19f,0.f,.19f})
+                oval(x+(.5f+dx)*side,y+(.44f+std::abs(dx))*side,.20f*side,.19f*side,mint);
+            centered(x+.5f*side,y+.28f*side,"G",side*.40f,base,true);
+            break;
         case Remote:
             box(.27f,.35f,.46f,.48f,hue);
             box(.34f,.18f,.08f,.18f,hue);
@@ -668,7 +684,7 @@ struct App {
         default: break;
         }
     }
-    void charge(float x, float y, float size, int fuse) {
+    void charge(float x, float y, float size, int fuse, int duration=150) {
         if (fuse < 55 && !prefs.calm) {
             float pulse=.5f+.5f*std::cos(fuse*.55f);
             oval(x,y,size*(.40f+.08f*pulse),size*.42f,alpha(red,static_cast<int>(60+90*pulse)));
@@ -678,7 +694,7 @@ struct App {
         oval(x,y-size*.035f,size*.25f,size*.22f,{63,76,80,255});
         oval(x-size*.08f,y-size*.14f,size*.094f,size*.043f,alpha(ink,120));
         rect(x-size*.19f,y-size*.035f,size*.38f,size*.10f,base);
-        rect(x-size*.18f,y-size*.02f,size*.36f*std::clamp(fuse/150.f,0.f,1.f),size*.07f,fuse<55?red:gold);
+        rect(x-size*.18f,y-size*.02f,size*.36f*std::clamp(float(fuse)/duration,0.f,1.f),size*.07f,fuse<55?red:gold);
         line(x+size*.13f,y-size*.23f,x+size*.25f,y-size*.34f,ink);
         oval(x+size*.25f,y-size*.34f,size*.055f,size*.052f,gold);
     }
@@ -848,6 +864,7 @@ struct App {
         hint(1015,"Esc","Zurück");
     }
     void route(Page next) {
+        if (page==Page::Practice) audio.stopFanfare();
         if (page==Page::Welcome && next!=Page::Welcome) homeFocus=focus;
         resetFocus();
         page=next; offset=0; group=0; pageSince=time;
@@ -862,6 +879,7 @@ struct App {
         route(Page::Browse);
     }
     void startPractice() {
+        audio.stopFanfare();
         practice.start(1,{{1,"Du",uint8_t(prefs.avatar)},{2,"Ziel"}},12);
         auto& a=practice.arena;
         std::ranges::fill(a.tiles,Wall);
@@ -870,7 +888,7 @@ struct App {
         for (Cell c : {Cell{3,1},{5,2},{7,3},{9,4},{3,6},{7,7}}) a.put(c,Crate);
         a.put({1,7},TunnelA); a.put({9,1},TunnelA);
         a.put({3,5},Kick); a.put({5,5},Vault); a.put({7,5},Speed);
-        a.put({1,3},ExtraBomb); a.put({9,7},Range);
+        a.put({1,3},ExtraBomb); a.put({9,7},Range); a.put({5,7},Gas);
         a.fighters.front().remote=true;
         practiceTime=respawnAt=0;
         practiceBomb=practiceRemote=false;
@@ -891,7 +909,7 @@ struct App {
                     auto pickups=f.pickupSerial;
                     practice.step({{direction(),practiceBomb,practiceRemote}});
                     practiceBomb=practiceRemote=false;
-                    if (a.planted!=placed) audio.play(Place);
+                    if (a.planted!=placed) audio.play(!a.bombs.empty() && a.bombs.back().gas ? Fanfare : Place);
                     if (a.exploded!=exploded) audio.play(Blast);
                     if (f.pickupSerial!=pickups) audio.play(Pickup);
                     --practiceTime;
@@ -914,8 +932,8 @@ struct App {
         text(654,102,"Steuerung",32,ink,true);
         keyboard(656,166);
         text(654,318,"Gegenstände",26,ink,true);
-        for (int i=0;i<6;++i) {
-            float x=656+(i%2)*265, y=378+(i/2)*74;
+        for (int i=0;i<7;++i) {
+            float x=656+(i%2)*265, y=364+(i/2)*65;
             itemIcon(x,y,44,Tile(ExtraBomb+i));
             text(x+59,y+10,itemNames[i],18,ink,true);
         }
@@ -1075,27 +1093,58 @@ struct App {
         stat(35,224,"MENSCHEN",std::to_string(humans),mint);
         stat(212,224,"BOTS",std::to_string(bots),gold);
         stat(338,224,"FIGUREN PRO RUNDE",std::to_string(humans+bots)+" / "+std::to_string(session.limit()));
-        card(32,293,651,390);
+        card(32,293,651,session.hosting()?276:390);
         group=1;
         text(50,311,"Spieler",24,ink,true);
-        int pageCount = std::max(1,(humans+bots+9)/10);
+        int rows=session.hosting()?4:5;
+        int perPage=rows*2;
+        int pageCount = std::max(1,(humans+bots+perPage-1)/perPage);
         offset = std::clamp(offset,0,pageCount-1);
         if (pageCount > 1) {
             if (button(513,309,39,"<",false,offset>0,31)) --offset;
             text(563,314,std::to_string(offset+1)+"/"+std::to_string(pageCount),15,muted);
             if (button(625,309,39,">",false,offset+1<pageCount,31)) ++offset;
         }
-        for (int i=offset*10;i<std::min(humans+bots,offset*10+10);++i) {
+        for (int i=offset*perPage;i<std::min(humans+bots,(offset+1)*perPage);++i) {
             bool bot = i >= humans;
             Member m = bot ? Member{0,"Bot "+std::to_string(i-humans+1),static_cast<uint8_t>(i%8),true,true} : members[i];
-            int row = i - offset*10;
-            float x = 49+(row/5)*316, y = 359+(row%5)*61;
+            int row = i - offset*perPage;
+            float x = 49+(row/rows)*316, y = 349+(row%rows)*(session.hosting()?52:61);
             bool mine = !bot && m.id == session.localId();
-            rect(x,y,300,53,mine?tint(panel,1.26f):panel);
-            if (mine) rect(x,y,3,53,mint);
-            pilot(x+26,y+32,28,m.avatar,Down,false);
+            rect(x,y,300,46,mine?tint(panel,1.26f):panel);
+            if (mine) rect(x,y,3,46,mint);
+            pilot(x+26,y+28,28,m.avatar,Down,false);
             text(x+52,y+13,shortLabel(m.name,17,145),17,ink,true,145);
             text(x+205,y+15,bot?"Bot":mine?"Du":i==0?"Host":m.ready?"Bereit":"Wartet",15,bot?gold:m.ready?mint:muted,true);
+        }
+
+        if (session.hosting()) {
+            card(32,581,651,102);
+            text(50,594,"Spieloptionen",21,ink,true);
+            auto& rules=prefs.rules;
+            if (button(50,628,268,"     Loot beim Tod verteilen",false,true,38)) {
+                rules.dropLoot=!rules.dropLoot;
+                prefs.save();
+            }
+            outline(61,637,20,20,mint);
+            if (rules.dropLoot) {
+                for (int i=0;i<3;++i) {
+                    line(64,646+i,69,651+i,mint);
+                    line(69,651+i,78,640+i,mint);
+                }
+            }
+            text(344,636,"Tunnel pro Spieler",17,ink,true);
+            if (button(504,628,38,"-",false,rules.tunnelPercent>0,38)) {
+                rules.tunnelPercent-=5;
+                prefs.save();
+            }
+            if (button(626,628,38,"+",false,rules.tunnelPercent<25,38)) {
+                rules.tunnelPercent+=5;
+                prefs.save();
+            }
+            centered(584,635,std::to_string(rules.tunnelPercent)+" %",18,mint,true);
+            int pairs=((humans+bots)*rules.tunnelPercent+99)/100;
+            text(344,598,std::to_string(pairs)+(pairs==1?" Tunnelpaar":" Tunnelpaare"),16,muted,true);
         }
 
         group=2;
@@ -1150,7 +1199,7 @@ struct App {
             if (!session.canStart()) text(729,585,humans<2 && !target?"Warte auf Mitspieler oder füge Bots hinzu.":"Warte auf die Bereitschaft der Mitspieler.",15,gold,true);
             pendingDefault=session.canStart();
             if (button(729,611,418,"Runde starten",true,session.canStart(),47) ||
-                (enter && !options && session.canStart())) session.start();
+                (enter && !options && session.canStart())) session.start(prefs.rules);
             if (!session.error().empty()) text(33,682,session.error(),15,gold,false,645);
         } else {
             bool ready = self != members.end() && self->ready;
@@ -1244,7 +1293,23 @@ struct App {
                 }
             }
         }
-        charge(px,py,tileSize,bomb.fuse);
+        if (bomb.gas) {
+            float spread=std::clamp((gasTicks-bomb.fuse)/float(3*tickRate),0.f,1.f);
+            for (int dy=-gasRadius;dy<=gasRadius;++dy)
+                for (int dx=-gasRadius;dx<=gasRadius;++dx) {
+                    float distance=std::sqrt(float(dx*dx+dy*dy));
+                    if (distance>gasRadius) continue;
+                    float fill=std::clamp(spread*(gasRadius+1)-distance,0.f,1.f);
+                    if (fill<=0) continue;
+                    float left=px+(dx-.5f)*tileSize, top=py+(dy-.54f)*tileSize;
+                    rect(left,top,tileSize,tileSize,alpha(mint,int(fill*82)));
+                    float drift=prefs.calm?0.f:.1f*std::sin(float(time)*3+dx+dy*3);
+                    oval(left+tileSize*(.5f+drift),top+tileSize*.49f,tileSize*.39f*fill,tileSize*.34f*fill,alpha(mint,75));
+                    outline(left,top,tileSize,tileSize,alpha(mint,int(fill*150)));
+                }
+        }
+        charge(px,py,tileSize,bomb.fuse,bomb.longFuse?gasTicks:150);
+        if (bomb.gas) centered(px,py-tileSize*.75f,std::to_string((bomb.fuse+tickRate-1)/tickRate),tileSize*.4f,ink,true);
     }
     void locatePlayer(float cx,float cy,float tileSize) {
         double age=time-roundStarted;
@@ -1304,10 +1369,12 @@ struct App {
 
         float tileSize = a.width <= 19 ? std::floor(std::min(static_cast<float>(arenaViewport.w)/a.width,
             static_cast<float>(arenaViewport.h)/a.height)) : 45.0f;
-        const Fighter* own = session.localFighter();
+        auto visible=session.displayedFighters();
+        auto self=std::ranges::find(visible,session.localId(),&Fighter::id);
+        const Fighter* own=self!=visible.end() ? &*self : nullptr;
         const Fighter* followed = own && (own->alive || time<watchAfter) ? own : nullptr;
         std::vector<const Fighter*> living;
-        for (const Fighter& f : a.fighters) if (f.alive) living.push_back(&f);
+        for (const Fighter& f : visible) if (f.alive) living.push_back(&f);
         if (!followed && !living.empty()) {
             spectator %= static_cast<int>(living.size());
             if (nextSpectator && !options) spectator = (spectator+1)%static_cast<int>(living.size());
@@ -1331,7 +1398,8 @@ struct App {
                 }
             }
             if (own->kick) { itemIcon(ability,15,28,Kick); ability+=34; }
-            if (own->vault) itemIcon(ability,15,28,Vault);
+            if (own->vault) { itemIcon(ability,15,28,Vault); ability+=34; }
+            if (own->gas) itemIcon(ability,15,28,Gas);
         } else if (followed && time>=watchAfter && !a.finished) {
             const Member* person = participant(followed->id);
             text(139,18,std::string("Leertaste: ")+(person?person->name:"Figur"),16,muted,false,screenCenter-195);
@@ -1369,31 +1437,21 @@ struct App {
             }
         }
         for (const Bomb& bomb : a.bombs) drawBomb(bomb,x,y,tileSize);
+        // Show placement immediately. Flames, gas and sound wait for host confirmation.
+        for (const Bomb& b : session.pendingBombs()) {
+            float px=x+(b.cell.x+.5f)*tileSize, py=y+(b.cell.y+.54f)*tileSize;
+            charge(px,py,tileSize,b.fuse,b.longFuse?gasTicks:150);
+            outline(px-.38f*tileSize,py-.38f*tileSize,.76f*tileSize,.76f*tileSize,mint);
+        }
         int elapsed=a.finished ? int(std::max(0.0,time-showResultAt+deathDuration)*tickRate) : 0;
         for (const Flame& flame : a.flames)
             if (flame.life>elapsed)
                 fire(x+flame.cell.x*tileSize,y+flame.cell.y*tileSize,tileSize,flame.life-elapsed,flame.links,flame.distance);
-        std::vector<Fighter> visible = a.fighters;
-        if (own) {
-            auto f = std::ranges::find(visible,own->id,&Fighter::id);
-            if (f != visible.end()) *f = *own;
-        }
+        const bool hasPlayer=own!=nullptr, ownAlive=own && own->alive;
         std::ranges::sort(visible,{},&Fighter::y);
         for (const Fighter& f : visible) {
             if (!f.alive) continue;
             auto p = position(f);
-            if (!session.hosting() && f.id != session.localId()) {
-                auto old = std::ranges::find_if(drawn,[&](const auto& entry){return entry.first==f.id;});
-                if (old == drawn.end()) drawn.emplace_back(f.id,p);
-                else {
-                    if (std::abs(p.x-old->second.x)+std::abs(p.y-old->second.y)<1.9f) {
-                        float blend = std::min(1.0f,static_cast<float>(frameDelta)*17);
-                        p.x = std::lerp(old->second.x,p.x,blend);
-                        p.y = std::lerp(old->second.y,p.y,blend);
-                    }
-                    old->second = p;
-                }
-            }
             float px=x+p.x*tileSize,py=y+p.y*tileSize;
             if (px<-120 || px>canvasWidth+120 || py<0 || py>H+55) continue;
             bool mine=f.id==session.localId();
@@ -1407,15 +1465,15 @@ struct App {
                 text(labelLeft,py-tileSize*.93f,label,13,mine?mint:ink,true,labelWidth);
             }
         }
-        if (own && own->alive && !a.finished)
+        if (ownAlive && !a.finished)
             locatePlayer(x+focus.x*tileSize,y+focus.y*tileSize,tileSize);
         for (const Elimination& e : eliminations) {
             auto pos=position(e.fighter);
             shatter(e,x+pos.x*tileSize,y+pos.y*tileSize,tileSize);
         }
         SDL_RenderSetClipRect(renderer,nullptr);
-        if (time>=noticeUntil && !a.finished && time>=watchAfter && (!own || !own->alive)) {
-            text(16,H-28,own ? "Ausgeschieden" : "Einstieg in der nächsten Runde",17,alpha(gold,225),true);
+        if (time>=noticeUntil && !a.finished && time>=watchAfter && !ownAlive) {
+            text(16,H-28,hasPlayer ? "Ausgeschieden" : "Einstieg in der nächsten Runde",17,alpha(gold,225),true);
         } else if (time>=noticeUntil && !a.finished && time<pickupUntil && pickupIcon>=ExtraBomb) {
             float fade=std::min(1.0,(pickupUntil-time)*3);
             text(16,H-28,pickupMessage,17,alpha(mint,int(240*fade)),true,canvasWidth-240);
@@ -1440,7 +1498,7 @@ struct App {
             pendingDefault=true;
             if (button(canvasWidth-184,10,166,"Revanche",true,true,39) || (enter && !options)) {
                 session.lobby();
-                session.start();
+                session.start(prefs.rules);
             }
             if (backButton(canvasWidth-345,10,150,"Zur Lobby",39)) session.lobby();
         } else {
@@ -1709,22 +1767,26 @@ struct App {
             const Arena& a=session.arena();
             trackRound(a,seenRound!=a.round);
             if (seenRound!=a.round || a.tiles.empty()) {
-                seenRound=a.round; lastPlaced=a.planted; lastBlast=a.exploded; drawn.clear(); spectator=0;
-                lastPickup=0; pickupUntil=0;
+                seenRound=a.round; lastPlaced=a.planted; lastBlast=a.exploded; spectator=0;
+                lastPickup=0; pickupUntil=0; gasPlaced=false;
             } else {
-                if (a.planted!=lastPlaced && time-lastPlacementSound>.09) { audio.play(Place); lastPlacementSound=time; }
+                if (!gasPlaced && std::ranges::any_of(a.bombs,&Bomb::gas)) {
+                    gasPlaced=true;
+                    audio.play(Fanfare);
+                } else if (a.planted!=lastPlaced && time-lastPlacementSound>.09) { audio.play(Place); lastPlacementSound=time; }
                 if (a.exploded!=lastBlast) {
                     if (time-lastExplosionSound>=.075) {audio.play(Blast); lastExplosionSound=time;}
                 }
                 lastPlaced=a.planted; lastBlast=a.exploded;
-                if (const auto* own=a.find(session.localId()); own && own->pickup>=ExtraBomb && own->pickup<=Vault && own->pickupSerial!=lastPickup) {
+                if (const auto* own=a.find(session.localId()); own && own->pickup>=ExtraBomb && own->pickup<=Gas && own->pickupSerial!=lastPickup) {
                     lastPickup=own->pickupSerial;
                     pickupIcon=own->pickup;
                     pickupMessage=itemNames[pickupIcon-ExtraBomb];
                     if (!own->upgraded) pickupMessage+=" · Maximum erreicht";
                     else if (pickupIcon==Remote) pickupMessage+=" freigeschaltet · "+keyName(5);
                     else if (pickupIcon==Kick) pickupMessage+=" · Gegen eine Bombe laufen";
-                    else if (pickupIcon==Vault) pickupMessage+=" · Bombe über eine Kiste schieben";
+                    else if (pickupIcon==Vault) pickupMessage+=" · Über Kisten und Mauern werfen";
+                    else if (pickupIcon==Gas) pickupMessage+=" · Nächste Bombe · 5 s · Radius 3";
                     else pickupMessage+=" +1";
                     pickupUntil=time+2.0;
                     audio.play(Pickup);

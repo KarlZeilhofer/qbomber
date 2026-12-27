@@ -32,6 +32,10 @@ Für eine schnelle Solorunde einen Nickname eingeben, **Lokal gegen Bots** wähl
 
 Die Webseite startet mit der LAN-Lobby, bleibt während der Runden erreichbar und endet beim Verlassen der Sitzung. Lokale Bot-Spiele starten keinen Server. Im Browser kannst du einer LAN-Partie beitreten, trainieren oder gegen Bots spielen. Zum Hosten brauchst du die Desktop-Version.
 
+### Bewegung im LAN
+
+Die eigene Figur reagiert lokal auf die Steuerung. Eine frisch gelegte Bombe erscheint bis zur Bestätigung mit einem mintfarbenen Rahmen. Der Host entscheidet über Platzierung, Treffer und Ausscheiden. Bei Verzögerungen gleicht das Spiel kleine Positionsunterschiede schrittweise aus. Andere Figuren bewegen sich zwischen den vom Host gemeldeten Positionen.
+
 ## Steuerung
 
 | Taste | Im Spiel |
@@ -54,16 +58,21 @@ Im Training steuern die Pfeiltasten die Figur. Für die Menüauswahl verwendest 
 
 ## Arena und Gegenstände
 
-Jede Runde beginnt auf einer neuen Zufallskarte. Ein Ring zieht sich um deine Figur zusammen. Du kannst dich sofort bewegen. Wurmlöcher verbinden gleiche Buchstaben und Farben. Eine Bombe am Ausgang blockiert den Eingang. Feuer zerstört den ersten Gegenstand auf seinem Weg und endet auf dessen Feld.
+Unter **Spieloptionen** in der Lobby kannst du lokal oder als LAN-Host einstellen, ob ausgeschiedene Spieler ihre Ausrüstung auf freien Feldern in der Nähe verlieren. Das ist standardmäßig aktiv. Die Tunnelquote ist in 5-Prozent-Schritten von 0 bis 25 % einstellbar (Standard 25 %). Das Spiel multipliziert die Quote mit der Spielerzahl inklusive Bots und rundet auf ganze Tunnelpaare auf. Bei 0 % gibt es keine Tunnel.
+
+Jede Runde beginnt auf einer neuen Zufallskarte. Ein Ring zieht sich um deine Figur zusammen. Du kannst dich sofort bewegen. Wurmlöcher verbinden gleiche Buchstaben und Farben. Eine Bombe am Ausgang blockiert den Eingang. Feuer endet am ersten Gegenstand und zerstört ihn. Die Gasbombe bleibt dabei erhalten.
 
 | Gegenstand | Wirkung |
 | --- | --- |
 | Bombenlimit | Eine weitere Bombe gleichzeitig legen |
 | Tempo | Schneller laufen |
 | Reichweite | Längere Feuerstrahlen |
-| Fernzünder | Die älteste eigene Bombe vorzeitig zünden |
+| Fernzünder | Neue normale Bomben zünden nach 5 statt 2,5 Sekunden. Du kannst die älteste vorzeitig zünden. |
 | Bombenkick | Eine Bombe durch gerades Anlaufen bis zum nächsten Hindernis schieben |
-| Kistensprung | Eine Bombe über eine direkt dahinterliegende Kiste auf ein freies Feld schieben |
+| Bombensprung | Eine Bombe über eine Kiste oder Mauer auf ein freies Feld werfen |
+| Gasbombe | Einmal pro Runde. Nach dem Aufnehmen mit der nächsten Bombenaktion legen. |
+
+Beim Legen der Gasbombe beginnt eine fünfsekündige Fanfare aus Trompeten und Hörnern. Gas breitet sich kreisförmig bis zu drei Felder vom Zentrum aus. Es durchdringt Kisten und Mauern. Nach fünf Sekunden explodiert die Wolke, zerstört Kisten und lässt Mauern stehen. Die Gasbombe bleibt am Ablageort und lässt sich weder per Fernzünder noch durch andere Explosionen vorzeitig zünden.
 
 Mit beiden Schubfähigkeiten gleitet die Bombe nach dem Sprung weiter. Besitzer und Zündzeit bleiben erhalten.
 
@@ -88,7 +97,7 @@ Die Browserfassung wurde mit Chromium und einem Linux-Host sowie einem Windows-H
 
 ## Bauen
 
-Der reine Desktop-Build unterstützt lokale Spiele und natives LAN. Für die integrierte Webseite mit beiden Downloads brauchst du das vollständige LAN-Paket weiter unten.
+Der Linux-Build erstellt standardmäßig die Web-Version, das Windows-ZIP und das Linux-DEB zusammen. Dafür zuerst den MinGW-Build wie unten konfigurieren und Emscripten aktivieren.
 
 Nach einem nativen Linux-Build erzeugt `sh build/deb.sh dist` das Debian-Paket mit Startmenüeintrag. Die Paketabhängigkeiten sind für den Release-Build auf Ubuntu 24.04 ausgelegt.
 
@@ -117,7 +126,7 @@ cpack --config build-win/CPackConfig.cmake -B dist
 
 ### LAN-Paket mit Browser, Linux und Windows
 
-Zuerst `build` für Linux und `build-win` für Windows wie oben konfigurieren. Unter Linux mit aktiviertem Emscripten SDK (getestet mit 7.0.5), Python 3 und MinGW-w64 erzeugt `packaging/update-downloads.sh` das vollständige LAN-Paket in `dist/`. CMake lädt CivetWeb und zlib beim Konfigurieren. Für die reine Browser-Kompilierung genügt `web/build.sh`.
+Zuerst `build-win` für Windows wie oben konfigurieren. Unter Linux mit aktiviertem Emscripten SDK (getestet mit 7.0.5), Python 3 und MinGW-w64 erzeugt `packaging/update-downloads.sh` das vollständige LAN-Paket in `dist/`. CMake lädt CivetWeb und zlib beim Konfigurieren. Auch `cmake --build build` aktualisiert alle drei Versionen. Der Browser lädt die Ressourcen mit der Versionsnummer im URL-Parameter. Nach einem Versionswechsel das Host-Spiel neu starten, damit die laufende Lobby und ihre Downloads dieselbe Version verwenden.
 
 Die beiden Pakete enthalten jeweils beide Plattformprogramme und die gemeinsamen Spielressourcen. Der Host erstellt die Downloads bei der ersten Anfrage aus einer festen Dateiliste und hält sie bis zum Ende der Sitzung im Speicher. Beim Weitergeben die Ordnerstruktur vollständig erhalten.
 

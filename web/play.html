@@ -15,6 +15,7 @@ canvas{display:block;width:min(100vw,157.895vh);height:min(63.333vw,100vh);outli
 const screenCanvas=document.querySelector('canvas'), load=document.querySelector('#load');
 var Module={
  canvas:screenCanvas,
+ locateFile(path,prefix){return prefix+path+"?v=@VERSION@"},
  setStatus(status){
    const m=status.match(/\(([\d.]+)\/(\d+)\)/);
    if(m) load.querySelector('progress').value=+m[1]/+m[2];
@@ -26,5 +27,5 @@ window.addEventListener('keydown',e=>{
  if(['Tab','ArrowDown','ArrowUp','ArrowLeft','ArrowRight','Space'].includes(e.code)) e.preventDefault();
 });
 </script>
-<script src="qbomber.js"></script>
+<script src="qbomber.js?v=@VERSION@"></script>
 </html>

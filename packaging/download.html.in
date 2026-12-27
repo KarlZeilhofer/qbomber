@@ -52,7 +52,7 @@ p:last-child{margin-bottom:0}
 <section>
 <header>LAN · v@VERSION@</header>
 <h1><span>Q</span>BOMBER</h1>
-<a href="play.html"><svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M7 3v26l22-13Z"/></svg><strong>Im Browser spielen</strong></a>
+<a href="play.html?v=@VERSION@"><svg viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M7 3v26l22-13Z"/></svg><strong>Im Browser spielen</strong></a>
 <a href="@DEB@" download aria-label="QBomber für Linux herunterladen">
 <svg viewBox="0 0 48 48" aria-hidden="true">
 <path fill="currentColor" d="M24 2C14 2 14 12 13 19 11 25 3 33 7 39c4 7 30 7 34 0 4-6-4-14-6-20C34 12 34 2 24 2Z"/>

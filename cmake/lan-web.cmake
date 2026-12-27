@@ -33,15 +33,37 @@ configure_file("${qbz_SOURCE_DIR}/LICENSE" web/zlib-LICENSE.txt COPYONLY)
 configure_file("${civet_SOURCE_DIR}/LICENSE.md" CivetWeb-LICENSE.md COPYONLY)
 configure_file(packaging/qbomber.desktop web/qbomber.desktop COPYONLY)
 configure_file(packaging/qbomber.svg web/qbomber.svg COPYONLY)
-configure_file(web/play.html web/play.html COPYONLY)
 configure_file(LICENSE LICENSE COPYONLY)
 configure_file(README.md README.md COPYONLY)
 set(VERSION "${PROJECT_VERSION}")
+configure_file(web/play.html web/play.html @ONLY)
 set(DEB "qbomber_${VERSION}_amd64.deb")
 set(ZIP "QBomber-${VERSION}-Windows.zip")
 configure_file(packaging/download.html.in web/index.html @ONLY)
 configure_file(packaging/control.in web/control @ONLY)
-if(EXISTS "${CMAKE_SOURCE_DIR}/build-web/qbomber.wasm")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(QB_WINDOWS_BUILD "${CMAKE_SOURCE_DIR}/build-win" CACHE PATH "Configured MinGW build")
+    find_program(QB_EMXX em++ HINTS "$ENV{HOME}/.local/share/qbomber-sdk/upstream/emscripten")
+    option(QB_FULL_LAN "Build the browser, Windows and Linux releases together" ON)
+endif()
+if(QB_FULL_LAN AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(NOT QB_EMXX OR NOT EXISTS "${QB_WINDOWS_BUILD}/CMakeCache.txt")
+        message(FATAL_ERROR "Full LAN build requires em++ and a configured MinGW build in QB_WINDOWS_BUILD")
+    endif()
+    set(browser "${CMAKE_SOURCE_DIR}/build-web")
+    file(GLOB browser_inputs CONFIGURE_DEPENDS src/*.hpp assets/*)
+    add_custom_command(OUTPUT "${browser}/qbomber.js" "${browser}/qbomber.wasm" "${browser}/qbomber.data"
+        COMMAND ${CMAKE_COMMAND} -E env "EMXX=${QB_EMXX}" "${CMAKE_SOURCE_DIR}/web/build.sh" "${browser}"
+        DEPENDS web/build.sh web/play.html CMakeLists.txt src/main.cpp src/ui.cpp src/session.cpp src/game.cpp ${browser_inputs}
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}" VERBATIM)
+    add_custom_target(qb_lan_clients
+        COMMAND ${CMAKE_COMMAND} --build "${QB_WINDOWS_BUILD}" --target qbomber --parallel 4
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${QB_WINDOWS_BUILD}/qbomber.exe" "${QB_WINDOWS_BUILD}/SDL2.dll" "${CMAKE_BINARY_DIR}/"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${browser}/qbomber.js" "${browser}/qbomber.wasm" "${browser}/qbomber.data" "${CMAKE_BINARY_DIR}/web/"
+        DEPENDS "${browser}/qbomber.js" "${browser}/qbomber.wasm" "${browser}/qbomber.data"
+        VERBATIM)
+    add_dependencies(qbomber qb_lan_clients)
+elseif(EXISTS "${CMAKE_SOURCE_DIR}/build-web/qbomber.wasm")
     foreach(file qbomber.wasm qbomber.js)
         configure_file("build-web/${file}" "web/${file}" COPYONLY)
     endforeach()
@@ -52,6 +74,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_include_directories(qb_export PRIVATE src)
     target_compile_definitions(qb_export PRIVATE QB_VERSION="${PROJECT_VERSION}")
     target_link_libraries(qb_export PRIVATE qb_deflate)
+    if(QB_FULL_LAN)
+        add_custom_target(qb_downloads ALL
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_SOURCE_DIR}/dist"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:qbomber>" "${QB_WINDOWS_BUILD}/qbomber"
+            COMMAND qb_export "${CMAKE_BINARY_DIR}" "${CMAKE_SOURCE_DIR}/dist"
+            DEPENDS qb_export qb_assets
+            VERBATIM)
+    endif()
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/qbomber.exe" "${CMAKE_CURRENT_BINARY_DIR}/SDL2.dll" DESTINATION . OPTIONAL)
 elseif(WIN32)
     install(FILES "${CMAKE_CURRENT_BINARY_DIR}/qbomber" DESTINATION . OPTIONAL)

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(QBomber VERSION 0.8.0 LANGUAGES C CXX)
+project(QBomber VERSION 0.9.1 LANGUAGES C CXX)
 if(MSVC)
     add_compile_options(/utf-8)
 endif()

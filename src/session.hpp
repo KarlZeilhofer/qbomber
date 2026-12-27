@@ -2,6 +2,7 @@
 
 #include "game.hpp"
 #include <memory>
+#include <span>
 
 namespace qb {
 constexpr uint16_t gamePort = 27640;
@@ -18,7 +19,7 @@ struct Listing {
 
 class Session {
 public:
-    Session();
+    explicit Session(uint16_t discovery = discoveryPort);
     ~Session();
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
@@ -34,7 +35,7 @@ public:
     void setTarget(int target);
     void setDifficulty(Difficulty difficulty);
     Difficulty difficulty() const;
-    bool start();
+    bool start(GameOptions options = {});
     void lobby();
 
     ScreenState state() const;
@@ -50,6 +51,8 @@ public:
     const std::vector<Listing>& games() const;
     const Arena& arena() const;
     const Fighter* localFighter() const;
+    std::vector<Fighter> displayedFighters() const;
+    std::span<const Bomb> pendingBombs() const;
     std::vector<std::string> addresses() const;
 
 private:

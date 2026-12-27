@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "prediction.hpp"
 #ifdef __EMSCRIPTEN__
 #include "browser.hpp"
 #endif
@@ -28,7 +29,7 @@ struct Link {
     sockaddr_in peer{}, datagram{};
     uint32_t id{}, token{};
     double lastSeen{}, udpSeen{-10.0};
-    Input input;
+    InputQueue inputs;
     uint16_t pingMs{UINT16_MAX};
     Bytes buffer;
     std::deque<Frame> pending;
@@ -163,7 +164,7 @@ std::optional<sockaddr_in> parseAddress(const std::string& value) {
 struct Session::Impl {
     ScreenState screen{ScreenState::Offline};
     bool owner{}, offlineHost{}, scanning{};
-    uint16_t port{gamePort};
+    uint16_t port{gamePort}, discovery{discoveryPort};
     int capacity{maxPlayers}, target{};
     Difficulty difficulty{Difficulty::Normal};
     uint32_t ownId{}, nextId{2}, round{}, snapshotSequence{}, receivedSequence{};
@@ -173,8 +174,9 @@ struct Session::Impl {
     std::vector<Listing> offers;
     Game game;
     Arena view;
-    std::optional<Fighter> predicted;
-    std::deque<std::pair<uint32_t, Direction>> history;
+    Prediction prediction;
+    LocalMotion motion;
+    RemoteMotion others;
     net::Socket listener, search, advertisement, realtime;
     Link server;
     std::vector<Link> clients;
@@ -199,13 +201,13 @@ struct Session::Impl {
         heartbeatSent={};
         listener.reset(); search.reset(); advertisement.reset(); realtime.reset();
         clients.clear(); server = {};
-        people.clear(); participants.clear(); offers.clear(); history.clear();
+        people.clear(); participants.clear(); offers.clear();
         owner = offlineHost = scanning = false;
         screen = ScreenState::Offline;
         ownId = round = snapshotSequence = receivedSequence = assemblySeq = 0;
         nextId = 2; capacity = maxPlayers; target = 0; difficulty = Difficulty::Normal;
         chunks.clear(); accumulator = 0;
-        view = {}; game = {}; predicted.reset(); localInput = {};
+        view = {}; game = {}; prediction={}; motion={}; others={}; localInput = {};
     }
 
     void broadcast(const Writer& out) {
@@ -286,11 +288,7 @@ struct Session::Impl {
             auto forRound = in.u32();
             Input input{static_cast<Direction>(in.u8()), in.u8() != 0, in.u8() != 0, in.u32()};
             if (input.direction > DownRight) throw std::runtime_error("Ungültige Eingabe");
-            if (forRound == round && screen == ScreenState::Playing && input.sequence >= link.input.sequence) {
-                input.bomb |= link.input.bomb;
-                input.remote |= link.input.remote;
-                link.input = input;
-            }
+            if (forRound == round && screen == ScreenState::Playing) link.inputs.receive(input);
         } else {
             throw std::runtime_error("Unbekannte Nachricht");
         }
@@ -299,14 +297,8 @@ struct Session::Impl {
     void receiveSnapshot(Arena next) {
         if (next.round != round || (view.round == round && next.tick < view.tick)) return;
         view = std::move(next);
-        if (const auto* f = view.find(ownId)) {
-            predicted = *f;
-            while (!history.empty() && history.front().first <= f->inputSequence) history.pop_front();
-            if (view.tick >= 0)
-                for (auto [seq, direction] : history) move(view, *predicted, direction);
-        } else {
-            predicted.reset();
-        }
+        prediction.accept(view,ownId,motion);
+        others.accept(view);
     }
 
     void clientPacket(Reader& in) {
@@ -327,11 +319,11 @@ struct Session::Impl {
             people = wire::members(in);
             if (capacity < 2 || capacity > maxPlayers || target > capacity || people.size() > static_cast<size_t>(capacity))
                 throw std::runtime_error("Ungültige Lobby");
-            if (waiting) { screen = ScreenState::Lobby; view = {}; predicted.reset(); }
+            if (waiting) { screen = ScreenState::Lobby; view = {}; prediction={}; motion={}; others={}; }
         } else if (type == Round) {
             round = in.u32();
             participants = wire::members(in);
-            view = {}; predicted.reset(); history.clear(); localInput = {};
+            view = {}; prediction={}; motion={}; others={}; localInput = {};
             accumulator = 0;
             screen = ScreenState::Playing;
         } else if (type == Snapshot && screen == ScreenState::Playing) {
@@ -413,9 +405,9 @@ struct Session::Impl {
         if (now >= nextSearch) {
             nextSearch = now + 1;
             auto out = datagram(Query);
-            for (auto adapter : net::interfaces()) sendTo(search, net::endpoint(adapter.broadcast, discoveryPort), out.data);
-            sendTo(search, net::endpoint(INADDR_BROADCAST, discoveryPort), out.data);
-            sendTo(search, net::endpoint(htonl(INADDR_LOOPBACK), discoveryPort), out.data);
+            for (auto adapter : net::interfaces()) sendTo(search, net::endpoint(adapter.broadcast, discovery), out.data);
+            sendTo(search, net::endpoint(INADDR_BROADCAST, discovery), out.data);
+            sendTo(search, net::endpoint(htonl(INADDR_LOOPBACK), discovery), out.data);
         }
         datagrams(search, [&](const sockaddr_in& from, Reader& in) {
             if (in.u8() != Offer) return;
@@ -519,18 +511,12 @@ struct Session::Impl {
         if (screen != ScreenState::Playing) return;
         if (!owner) {
             ++localInput.sequence;
-            if (predicted && view.tick >= 0) {
-                history.emplace_back(localInput.sequence, localInput.direction);
-                if (history.size() > 18) history.pop_front();
-                move(view, *predicted, localInput.direction);
-            }
-            if (localInput.sequence % 2 == 0 || localInput.bomb || localInput.remote) {
-                auto out = message(InputState);
-                out.u32(round); out.u8(localInput.direction); out.u8(localInput.bomb);
-                out.u8(localInput.remote); out.u32(localInput.sequence);
-                server.queue(std::move(out));
-                localInput.bomb = localInput.remote = false;
-            }
+            if (view.tick>=0) prediction.step(localInput,motion);
+            auto out = message(InputState);
+            out.u32(round); out.u8(localInput.direction); out.u8(localInput.bomb);
+            out.u8(localInput.remote); out.u32(localInput.sequence);
+            server.queue(std::move(out));
+            localInput.bomb = localInput.remote = false;
             return;
         }
         std::vector<Input> inputs(participants.size());
@@ -538,22 +524,26 @@ struct Session::Impl {
             uint32_t id = participants[i].id;
             if (id == ownId) inputs[i] = localInput;
             else if (auto link = std::ranges::find(clients, id, &Link::id); link != clients.end()) {
-                inputs[i] = link->input;
-                link->input.bomb = link->input.remote = false;
+                inputs[i] = link->inputs.next();
             }
         }
         localInput.bomb = localInput.remote = false;
+        auto& arena=game.arena;
+        const Fighter before=*arena.find(ownId);
+        auto planted=arena.planted, exploded=arena.exploded;
         game.step(inputs);
+        motion.step(before,*arena.find(ownId));
         if (game.arena.finished) {
             screen = ScreenState::Result;
             broadcast(endMessage());
-        } else if (game.arena.tick % 3 == 0) {
+        } else if (arena.tick % 3 == 0 || arena.planted!=planted || arena.exploded!=exploded) {
             sendSnapshot();
         }
     }
 };
 
-Session::Session() : p(std::make_unique<Impl>()) {
+Session::Session(uint16_t discovery) : p(std::make_unique<Impl>()) {
+    p->discovery=discovery;
 #ifdef _WIN32
     WSADATA info{};
     WSAStartup(MAKEWORD(2, 2), &info);
@@ -598,7 +588,7 @@ bool Session::host(std::string name, uint8_t avatar, int limit, uint16_t port) {
     p->realtime = net::open(SOCK_DGRAM);
     if (p->realtime && !net::bind(p->realtime, port)) p->realtime.reset();
     p->advertisement = net::open(SOCK_DGRAM);
-    if (p->advertisement && !net::bind(p->advertisement, discoveryPort)) {
+    if (p->advertisement && !net::bind(p->advertisement, p->discovery)) {
         p->advertisement.reset();
         p->error = "LAN-Suche nicht verfügbar. Beitritt per IP ist möglich.";
     }
@@ -646,6 +636,8 @@ void Session::leave() {
 }
 void Session::update(double dt, Direction direction, bool bomb, bool remote) {
     p->now += dt;
+    p->motion.update(dt);
+    p->others.update(dt);
     p->discover();
     if (p->owner) p->hostNetwork();
     else p->clientNetwork();
@@ -709,17 +701,17 @@ bool Session::canStart() const {
            (p->target >= 2 || p->people.size() >= 2) &&
            std::ranges::all_of(p->people, &Member::ready);
 }
-bool Session::start() {
+bool Session::start(GameOptions options) {
     if (!canStart()) return false;
     p->participants = p->people;
     int count = botCount(p->target, static_cast<int>(p->people.size()));
     for (int i = 0; i < count; ++i)
         p->participants.push_back({firstBot + static_cast<uint32_t>(i), "Bot " + std::to_string(i + 1),
                                    static_cast<uint8_t>((i + p->people.size()) % 8), true, true});
-    p->game.start(++p->round, p->participants, static_cast<uint32_t>(p->rng()), p->difficulty);
-    p->accumulator = 0; p->localInput = {};
+    p->game.start(++p->round, p->participants, static_cast<uint32_t>(p->rng()), p->difficulty, options);
+    p->accumulator = 0; p->localInput = {}; p->motion={};
     for (Link& link : p->clients) {
-        link.input = {};
+        link.inputs = {};
         if (auto* f = p->game.arena.find(link.id)) f->pingMs = link.pingMs;
     }
     p->screen = ScreenState::Playing;
@@ -744,7 +736,20 @@ const std::vector<Member>& Session::roundMembers() const { return p->participant
 const std::vector<Listing>& Session::games() const { return p->offers; }
 const Arena& Session::arena() const { return p->owner ? p->game.arena : p->view; }
 const Fighter* Session::localFighter() const {
-    return p->owner ? p->game.arena.find(p->ownId) : p->predicted ? &*p->predicted : nullptr;
+    return p->owner ? p->game.arena.find(p->ownId) : p->prediction.fighter();
+}
+std::vector<Fighter> Session::displayedFighters() const {
+    auto visible=arena().fighters;
+    if (arena().finished) return visible;
+    if (!p->owner) p->others.apply(visible,p->ownId);
+    if (auto* f=localFighter()) {
+        auto it=std::ranges::find(visible,f->id,&Fighter::id);
+        if (it!=visible.end()) *it=p->motion.render(*f,std::clamp(p->accumulator*tickRate,0.0,1.0));
+    }
+    return visible;
+}
+std::span<const Bomb> Session::pendingBombs() const {
+    return p->prediction.pendingBombs();
 }
 std::vector<std::string> Session::addresses() const {
     if (!p->owner || p->offlineHost) return {};

@@ -13,6 +13,15 @@ bool open(Tile tile) { return tile != Wall && tile != Crate; }
 
 template<class Visit>
 void footprint(const Arena& arena, const Bomb& bomb, Visit visit) {
+    if (bomb.gas) {
+        for (int dy=-gasRadius; dy<=gasRadius; ++dy)
+            for (int dx=-gasRadius; dx<=gasRadius; ++dx) {
+                Cell c{bomb.cell.x+dx,bomb.cell.y+dy};
+                if (dx*dx+dy*dy<=gasRadius*gasRadius && arena.inside(c) && arena.at(c)!=Wall)
+                    visit(c);
+            }
+        return;
+    }
     visit(bomb.cell);
     for (Direction direction : directions) {
         Cell c = bomb.cell;
@@ -47,7 +56,8 @@ bool reserved(const Arena& a, Cell c) {
 
 bool startSegment(const Arena& a, Bomb& b, Direction d, bool glide, bool vault) {
     Cell target=adjacent(b.cell,d);
-    bool jump=a.at(target)==Crate;
+    if (b.gas) return false;
+    bool jump=a.at(target)==Crate || a.at(target)==Wall;
     if (jump ? !vault : !glide) return false;
     if (jump) target=adjacent(target,d);
     if (a.at(target)!=Floor || reserved(a,target)) return false;
@@ -214,7 +224,7 @@ std::vector<bool> blastWave(Arena& a, std::vector<Flame>* geometry = nullptr) {
                     flame.distance=static_cast<uint8_t>(distance);
                     flame.owner=a.bombs[queue[head]].owner;
                 }
-                if (distance) {
+                if (distance && !a.bombs[queue[head]].gas) {
                     int previous=index-(dx+dy*a.width)/distance;
                     flame.links |= dx>0 ? West : dx<0 ? East : dy>0 ? North : South;
                     (*geometry)[previous].links |= dx>0 ? East : dx<0 ? West : dy>0 ? South : North;
@@ -222,7 +232,7 @@ std::vector<bool> blastWave(Arena& a, std::vector<Flame>* geometry = nullptr) {
             }
             hit[index] = true;
             for (size_t i = 0; i < a.bombs.size(); ++i) {
-                if (scheduled[i] || a.bombs[i].cell != cell) continue;
+                if (scheduled[i] || a.bombs[i].gas || a.bombs[i].cell != cell) continue;
                 scheduled[i] = true;
                 queue.push_back(i);
             }
@@ -332,7 +342,8 @@ int botCount(int target, int humans) {
     return std::max(0, std::clamp(target, 0, maxPlayers) - humans);
 }
 
-void Game::start(uint32_t round, const std::vector<Member>& members, uint32_t seed, Difficulty difficulty) {
+void Game::start(uint32_t round, const std::vector<Member>& members, uint32_t seed, Difficulty difficulty, GameOptions options) {
+    dropLoot_ = options.dropLoot;
     difficulty_ = difficulty;
     rng_.seed(seed);
     lastPlantTick_=0;
@@ -394,16 +405,16 @@ void Game::start(uint32_t round, const std::vector<Member>& members, uint32_t se
     }
     // Place portals at well-separated intersections outside the spawn lanes.
     std::vector<Cell> sites;
-    int first=small ? 3 : 5;
-    for (int y=first;y<arena.height-2;y+=4)
-        for (int x=first;x<arena.width-2;x+=4) {
+    int first=small ? 3 : 1;
+    for (int y=first;y<arena.height-1;y+=4)
+        for (int x=small ? 3 : 5;x<arena.width-1;x+=4) {
             if (std::ranges::none_of(arena.fighters,[&](const Fighter& f) {
                 Cell start=standing(f);
                 return std::abs(start.x-x)+std::abs(start.y-y)<4;
             })) sites.push_back({x,y});
         }
     std::shuffle(sites.begin(),sites.end(),rng_);
-    int pairs=small ? 2 : std::min(6,slots-1);
+    int pairs=(static_cast<int>(members.size())*std::clamp(options.tunnelPercent,0,25)+99)/100;
     for (int pair=0;pair<pairs && sites.size()>=2;++pair) {
         Cell entry=sites.back();
         sites.pop_back();
@@ -415,9 +426,28 @@ void Game::start(uint32_t round, const std::vector<Member>& members, uint32_t se
         for (Cell c : {entry,exit}) {
             arena.put(c,static_cast<Tile>(TunnelA+pair));
             for (Direction d : directions)
-                arena.put(adjacent(c,d),Floor);
+                if (arena.at(adjacent(c,d))!=Wall) arena.put(adjacent(c,d),Floor);
         }
     }
+    // Keep the unique pickup out of starting lanes and portal approaches.
+    std::vector<Cell> pickups;
+    for (int y=1;y<arena.height-1;++y)
+        for (int x=1;x<arena.width-1;++x) {
+            Cell c{x,y};
+            if (arena.at(c)!=Floor || std::ranges::any_of(directions,[&](Direction d) {
+                return isTunnel(arena.at(adjacent(c,d)));
+            })) continue;
+            if (std::ranges::none_of(arena.fighters,[&](const Fighter& f) {
+                Cell s=standing(f);
+                return std::abs(s.x-x)+std::abs(s.y-y)<=2;
+            })) pickups.push_back(c);
+        }
+    if (pickups.empty()) {
+        for (int y=1;y<arena.height-1;++y)
+            for (int x=1;x<arena.width-1;++x)
+                if (arena.at({x,y})==Crate) pickups.push_back({x,y});
+    }
+    if (!pickups.empty()) arena.put(pickups[rng_()%pickups.size()],Gas);
     bots_.clear();
     for (size_t i = 0; i < members.size(); ++i) {
         if (members[i].bot) {
@@ -430,12 +460,26 @@ void Game::start(uint32_t round, const std::vector<Member>& members, uint32_t se
     }
 }
 
+namespace {
+Bomb makeBomb(const Fighter& f, Cell cell) {
+    Bomb b{f.id,cell,f.gas ? gasTicks : fuseTicks*(f.remote ? 2 : 1),f.gas ? gasRadius : f.range};
+    b.gas=f.gas;
+    b.longFuse=f.remote || f.gas;
+    return b;
+}
+
+auto oldestRegular(Arena& a, uint32_t owner) {
+    return std::ranges::find_if(a.bombs,[&](const Bomb& b){ return b.owner==owner && !b.gas; });
+}
+}
+
 void Game::plant(Fighter& f) {
     Cell cell = standing(f);
     if (reserved(arena,cell)) return;
     auto count = std::ranges::count(arena.bombs, f.id, &Bomb::owner);
     if (count >= f.capacity) return;
-    arena.bombs.push_back({f.id, cell, fuseTicks, f.range});
+    arena.bombs.push_back(makeBomb(f,cell));
+    f.gas=false;
     ++arena.planted;
     lastPlantTick_=arena.tick;
 }
@@ -455,7 +499,7 @@ void Game::resolveExplosions() {
         Tile tile = arena.tiles[i];
         if (tile == Crate) {
             arena.tiles[i] = rng_() % 100 < 38 ? static_cast<Tile>(ExtraBomb + rng_() % (Vault-ExtraBomb+1)) : Floor;
-        } else if (tile >= ExtraBomb) {
+        } else if (tile >= ExtraBomb && tile != Gas) {
             arena.tiles[i] = Floor;
         }
     }
@@ -481,7 +525,7 @@ Route seekTarget(const Arena& a, const Fighter& f, Cell opponent) {
         queue.pop();
         if (cell!=start) {
             bool attack=false;
-            footprint(a,Bomb{f.id,cell,fuseTicks,f.range},[&](Cell c) {
+            footprint(a,makeBomb(f,cell),[&](Cell c) {
                 if (c==opponent) attack=true;
                 if (!crateRoute && a.at(c)==Crate) crateRoute=first;
             });
@@ -504,7 +548,7 @@ Route route(const Arena& a, const Fighter& f, const Danger& danger, Difficulty d
     struct Node { Cell cell, first; int time, length; };
     Cell start = standing(f);
     const int travel = (tileUnits + speedOf(f) - 1) / speedOf(f);
-    constexpr int horizon = fuseTicks + flameTicks + 3;
+    constexpr int horizon = gasTicks + flameTicks + 3;
     constexpr int wait = 8;
     const int budget = difficulty == Difficulty::Easy ? 85 : difficulty == Difficulty::Normal ? 155 : 225;
     Route best{start,true,false};
@@ -512,7 +556,7 @@ Route route(const Arena& a, const Fighter& f, const Danger& danger, Difficulty d
     std::queue<Node> queue;
     queue.push({start,start,0,0});
     // Time buckets allow waiting for flames to extinguish without repeatedly visiting identical states.
-    std::vector<uint32_t> seen(a.tiles.size());
+    std::vector<uint64_t> seen(a.tiles.size());
     seen[offset(a,start)] = 1;
     const Fighter* nearest = nullptr;
     auto distance = [](Cell x, Cell y) { return std::abs(x.x-y.x)+std::abs(x.y-y.y); };
@@ -542,7 +586,7 @@ Route route(const Arena& a, const Fighter& f, const Danger& danger, Difficulty d
         }
         if (time + travel > horizon || length >= (escape ? 10 : 9)) continue;
         auto enqueue = [&](Cell destination, Cell waypoint, int arrival, int distance) {
-            uint32_t bit = escape ? 1u << (arrival / wait) : 1u;
+            uint64_t bit = escape ? 1ULL << (arrival / wait) : 1u;
             auto& visits = seen[offset(a,destination)];
             if (visits & bit) return;
             visits |= bit;
@@ -593,7 +637,7 @@ void Game::runBots() {
             if (f.x != cellCenter(here.x) || f.y != cellCenter(here.y)) {
                 bot.waypoint = here;
             } else {
-                bool threatened = !danger->safe(here,0,fuseTicks+flameTicks);
+                bool threatened = !danger->safe(here,0,gasTicks+flameTicks);
                 Route next;
                 if (arena.tick-lastPlantTick_>5*tickRate && arena.bombs.empty() && arena.flames.empty()) {
                     for (size_t j=0;j<bots_.size();++j) {
@@ -603,7 +647,7 @@ void Game::runBots() {
                     }
                 }
                 if (!next.safe) next=route(arena,f,*danger,difficulty_,threatened,bot.origin);
-                Bomb hypothetical{f.id,here,fuseTicks,f.range};
+                Bomb hypothetical=makeBomb(f,here);
                 bool crate = false, rival = false;
                 footprint(arena,hypothetical,[&](Cell c){
                     crate |= arena.at(c) == Crate;
@@ -621,8 +665,8 @@ void Game::runBots() {
                     }
                 }
                 if (difficulty_ == Difficulty::Hard && f.remote && !threatened) {
-                    auto oldest = std::ranges::find(arena.bombs,f.id,&Bomb::owner);
-                    if (oldest != arena.bombs.end() && oldest->fuse < fuseTicks) {
+                    auto oldest = oldestRegular(arena,f.id);
+                    if (oldest != arena.bombs.end() && oldest->fuse < 2*fuseTicks) {
                         Arena preview = arena;
                         preview.bombs[oldest-arena.bombs.begin()].fuse = 0;
                         Danger early(preview);
@@ -644,7 +688,7 @@ void Game::runBots() {
                         auto b=std::ranges::find(preview.bombs,target,&Bomb::cell);
                         if (b->motion!=Idle || b->fuse<=center/speedOf(f)+5 ||
                             !startSegment(preview,*b,d,f.kick,f.vault)) continue;
-                        if (Danger(preview).safe(here,0,fuseTicks+flameTicks)) {
+                        if (Danger(preview).safe(here,0,gasTicks+flameTicks)) {
                             next={target,false,true};
                             break;
                         }
@@ -689,6 +733,7 @@ void Game::collect(Fighter& f) {
     if (item == Remote && !f.remote) { f.remote = f.upgraded = true; }
     if (item == Kick && !f.kick) f.kick = f.upgraded = true;
     if (item == Vault && !f.vault) f.vault = f.upgraded = true;
+    if (item == Gas) f.gas = f.upgraded = true;
     f.pickup = item;
     ++f.pickupSerial;
     arena.put(cell,Floor);
@@ -697,13 +742,49 @@ void Game::collect(Fighter& f) {
 void Game::act(Fighter& f, Input input) {
     f.inputSequence = input.sequence;
     if (input.remote && f.remote) {
-        auto bomb = std::ranges::find(arena.bombs,f.id,&Bomb::owner);
+        auto bomb = oldestRegular(arena,f.id);
         if (bomb != arena.bombs.end()) bomb->fuse = 0;
     }
     if (input.bomb) plant(f);
     push(arena,f,input.direction);
     move(arena,f,input.direction);
     collect(f);
+}
+
+// Only used on the client's private arena copy. No damage, scoring or RNG.
+void Game::predict(Fighter& f, Input input) {
+    act(f,input);
+    advanceBombs(arena);
+    for (auto& b : arena.bombs) b.fuse=std::max(0,b.fuse-1);
+}
+
+void Game::scatter(const Fighter& f) {
+    std::vector<Tile> items;
+    if (f.gas) items.push_back(Gas);
+    items.insert(items.end(),f.capacity-1,ExtraBomb);
+    items.insert(items.end(),f.speed,Speed);
+    items.insert(items.end(),f.range-2,Range);
+    if (f.remote) items.push_back(Remote);
+    if (f.kick) items.push_back(Kick);
+    if (f.vault) items.push_back(Vault);
+    if (items.empty()) return;
+    std::vector<Cell> free;
+    for (int y=0;y<arena.height;++y)
+        for (int x=0;x<arena.width;++x) {
+            Cell c{x,y};
+            if (arena.at(c)==Floor && !reserved(arena,c) &&
+                std::ranges::find(arena.flames,c,&Flame::cell)==arena.flames.end() &&
+                std::ranges::none_of(arena.fighters,[&](const Fighter& other){
+                    return other.alive && standing(other)==c;
+                })) free.push_back(c);
+        }
+    Cell origin=standing(f);
+    std::shuffle(free.begin(),free.end(),rng_);
+    std::stable_sort(free.begin(),free.end(),[&](Cell a,Cell b){
+        auto ring=[&](Cell c){return std::max(std::abs(c.x-origin.x),std::abs(c.y-origin.y))/3;};
+        return ring(a)<ring(b);
+    });
+    for (size_t i=0;i<std::min(items.size(),free.size());++i) arena.put(free[i],items[i]);
 }
 
 void Game::step(const std::vector<Input>& inputs) {
@@ -725,6 +806,8 @@ void Game::step(const std::vector<Input>& inputs) {
         auto hit = std::ranges::find(arena.flames, standing(f), &Flame::cell);
         if (hit != arena.flames.end()) {
             f.alive = false;
+            if (dropLoot_) scatter(f);
+            f.gas=false;
             if (hit->owner == f.id) ++f.score.suicides;
             else if (auto* killer = arena.find(hit->owner)) ++killer->score.kills;
         }

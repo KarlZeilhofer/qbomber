@@ -68,7 +68,7 @@ void disconnected(const mg_connection* conn,void*) {
     mg_set_user_connection_data(conn,nullptr);
 }
 int sendBytes(mg_connection* conn,std::string_view data,bool head) {
-    mg_printf(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %zu\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",data.size());
+    mg_printf(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",data.size());
     if (!head) mg_write(conn,data.data(),data.size());
     return 200;
 }
@@ -116,7 +116,7 @@ int LanWeb::request(mg_connection* conn,void* state) {
     }
     auto file=(path=="/arena.bmp"?root.parent_path()/"assets/arena.bmp":root/path.substr(1)).u8string();
     auto mime=path.ends_with(".wasm")?"application/wasm":path.ends_with(".js")?"text/javascript":nullptr;
-    mg_send_mime_file2(conn,reinterpret_cast<const char*>(file.c_str()),mime,"Cache-Control: no-cache\r\n");
+    mg_send_mime_file2(conn,reinterpret_cast<const char*>(file.c_str()),mime,"Cache-Control: no-store\r\n");
     return 200;
 }
 int LanWeb::start(const std::filesystem::path& base) {

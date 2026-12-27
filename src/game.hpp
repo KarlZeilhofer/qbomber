@@ -14,9 +14,14 @@ constexpr int maxSide = 35;
 constexpr int tileUnits = 1024;
 enum Direction : uint8_t { Idle, Up, Down, Left, Right, UpLeft, UpRight, DownLeft, DownRight };
 enum class Difficulty : uint8_t { Easy, Normal, Hard };
-enum Tile : uint8_t { Floor, Wall, Crate, TunnelA, TunnelB, TunnelC, TunnelD, TunnelE, TunnelF, ExtraBomb, Speed, Range, Remote, Kick, Vault };
-constexpr bool isTunnel(Tile t) { return t>=TunnelA && t<=TunnelF; }
-static_assert(Vault<16); // Two map tiles per byte on the wire.
+enum Tile : uint8_t { Floor, Wall, Crate, TunnelA, TunnelB, TunnelC, TunnelD, TunnelE, TunnelF, TunnelG, TunnelH, TunnelI, TunnelJ, TunnelK, TunnelL, TunnelM, TunnelN, TunnelO, TunnelP, ExtraBomb, Speed, Range, Remote, Kick, Vault, Gas };
+constexpr bool isTunnel(Tile t) { return t>=TunnelA && t<=TunnelP; }
+constexpr int gasTicks = 5 * tickRate;
+constexpr int gasRadius = 3;
+struct GameOptions {
+    bool dropLoot{true};
+    int tunnelPercent{25};
+};
 struct Cell {
     int x{}, y{};
     bool operator==(const Cell&) const = default;
@@ -43,7 +48,7 @@ struct Fighter {
     bool upgraded{};
     uint32_t inputSequence{};
     Direction facing{Down};
-    bool kick{}, vault{};
+    bool kick{}, vault{}, gas{};
     Score score;
     uint16_t pingMs{UINT16_MAX};
 };
@@ -53,7 +58,7 @@ struct Bomb {
     int fuse{}, reach{};
     Direction motion{Idle};
     uint8_t phase{};
-    bool jumping{}, glide{}, vault{};
+    bool jumping{}, glide{}, vault{}, gas{}, longFuse{};
     int duration() const { return jumping ? 16 : 8; }
     int stride() const { return jumping ? 2 : 1; }
     bool crossed() const { return phase >= duration()/2; }
@@ -93,8 +98,9 @@ int botCount(int target, int humans);
 class Game {
 public:
     Arena arena;
-    void start(uint32_t round, const std::vector<Member>& members, uint32_t seed, Difficulty difficulty = Difficulty::Normal);
+    void start(uint32_t round, const std::vector<Member>& members, uint32_t seed, Difficulty difficulty = Difficulty::Normal, GameOptions options = {});
     void step(const std::vector<Input>& inputs);
+    void predict(Fighter& fighter, Input input);
     void remove(uint32_t id);
 
 private:
@@ -107,6 +113,8 @@ private:
     };
     Difficulty difficulty_{Difficulty::Normal};
     std::vector<std::optional<Bot>> bots_;
+    bool dropLoot_{true};
+    void scatter(const Fighter& f);
     void plant(Fighter& f);
     void resolveExplosions();
     void runBots();

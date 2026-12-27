@@ -7,8 +7,8 @@
 
 namespace qb::wire {
 using Bytes = std::vector<uint8_t>;
-constexpr uint16_t version = 6;
-// Protocol v6 encodes tick zero as 180. Keep older LAN clients in sync.
+constexpr uint16_t version = 7;
+// Tick zero is encoded as 180.
 constexpr int tickOffset = 180;
 constexpr uint32_t magic = 0x51424f4d;
 enum Type : uint8_t { Hello = 1, Accepted, Refused, Lobby, Round, Snapshot, InputState,
@@ -86,23 +86,19 @@ inline void snapshot(Writer& out, const Arena& a) {
     out.u32(a.exploded);
     out.u8(a.width);
     out.u8(a.height);
-    for (size_t i = 0; i < a.tiles.size(); i += 2) {
-        unsigned tile = a.tiles[i];
-        if (i + 1 < a.tiles.size()) tile |= static_cast<unsigned>(a.tiles[i+1]) << 4;
-        out.u8(tile);
-    }
+    for (Tile tile : a.tiles) out.u8(tile);
     out.u8(static_cast<unsigned>(a.fighters.size()));
     for (const Fighter& f : a.fighters) {
         out.u32(f.id); out.u16(f.x); out.u16(f.y);
         out.u8(f.avatar); out.u8(f.capacity); out.u8(f.speed);
-        out.u8(f.range); out.u8(f.alive | (f.remote << 1) | (f.tunnelLock << 2) | (f.moving << 3) | (f.upgraded << 4) | (f.kick << 5) | (f.vault << 6));
+        out.u8(f.range); out.u8(f.alive | (f.remote << 1) | (f.tunnelLock << 2) | (f.moving << 3) | (f.upgraded << 4) | (f.kick << 5) | (f.vault << 6) | (f.gas << 7));
         out.u32(f.inputSequence); out.u8(f.facing); out.u16(f.pickupSerial); out.u8(f.pickup);
         out.u32(f.score.kills); out.u32(f.score.suicides); out.u32(f.score.wins); out.u16(f.pingMs);
     }
     out.u16(static_cast<unsigned>(a.bombs.size()));
     for (const Bomb& bomb : a.bombs) {
-        out.u32(bomb.owner); out.cell(bomb.cell); out.u8(bomb.fuse); out.u8(bomb.reach);
-        out.u8(bomb.motion | (bomb.jumping << 3) | (bomb.glide << 4) | (bomb.vault << 5));
+        out.u32(bomb.owner); out.cell(bomb.cell); out.u16(bomb.fuse); out.u8(bomb.reach);
+        out.u8(bomb.motion | (bomb.jumping << 3) | (bomb.glide << 4) | (bomb.vault << 5) | (bomb.gas << 6) | (bomb.longFuse << 7));
         out.u8(bomb.phase);
     }
     out.u16(static_cast<unsigned>(a.flames.size()));
@@ -120,10 +116,9 @@ inline Arena snapshot(Reader& in) {
     auto tileCount = static_cast<size_t>(a.width * a.height);
     a.tiles.reserve(tileCount);
     while (a.tiles.size() < tileCount) {
-        auto packed = in.u8();
-        if ((packed & 15) > Vault || (packed >> 4) > Vault) throw std::runtime_error("Ungültiges Feld");
-        a.tiles.push_back(static_cast<Tile>(packed & 15));
-        if (a.tiles.size() < tileCount) a.tiles.push_back(static_cast<Tile>(packed >> 4));
+        auto tile = in.u8();
+        if (tile > Gas) throw std::runtime_error("Ungültiges Feld");
+        a.tiles.push_back(static_cast<Tile>(tile));
     }
     int fighters = in.u8();
     if (fighters > maxPlayers) throw std::runtime_error("Ungültige Spielerzahl");
@@ -135,23 +130,24 @@ inline Arena snapshot(Reader& in) {
         auto flags = in.u8();
         f.alive = (flags & 1) != 0; f.remote = (flags & 2) != 0;
         f.tunnelLock = (flags & 4) != 0; f.moving = (flags & 8) != 0; f.upgraded = (flags & 16) != 0;
-        f.kick = flags & 32; f.vault = flags & 64;
+        f.kick = flags & 32; f.vault = flags & 64; f.gas = flags & 128;
         f.inputSequence = in.u32(); f.facing = static_cast<Direction>(in.u8());
         f.pickupSerial = in.u16(); f.pickup = static_cast<Tile>(in.u8());
         f.score = {in.u32(), in.u32(), in.u32()}; f.pingMs = in.u16();
         if (!a.inside(standing(f)) || f.avatar >= 8 || f.facing > Right || f.speed > 4 ||
             f.capacity < 1 || f.capacity > 5 || f.range < 2 || f.range > 7 ||
-            (f.pickup != Floor && (f.pickup < ExtraBomb || f.pickup > Vault)))
+            (f.pickup != Floor && (f.pickup < ExtraBomb || f.pickup > Gas)))
             throw std::runtime_error("Ungültige Position");
         a.fighters.push_back(f);
     }
     size_t bombs = in.u16();
     if (bombs > tileCount) throw std::runtime_error("Ungültige Bombenzahl");
     while (bombs-- > 0) {
-        Bomb bomb{in.u32(), in.cell(), in.u8(), in.u8()};
+        Bomb bomb{in.u32(), in.cell(), in.u16(), in.u8()};
         auto motion=in.u8();
         bomb.motion=static_cast<Direction>(motion & 7);
         bomb.jumping=motion & 8; bomb.glide=motion & 16; bomb.vault=motion & 32;
+        bomb.gas=motion & 64; bomb.longFuse=motion & 128;
         bomb.phase=in.u8();
         if (bomb.motion>Right || bomb.phase>=bomb.duration() || !a.inside(bomb.destination()) ||
             !a.inside(bomb.cell)) throw std::runtime_error("Ungültige Bombe");

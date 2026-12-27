@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "prediction.hpp"
 #include "navigation.hpp"
 #include "socket.hpp"
 #include "wire.hpp"
@@ -15,6 +16,87 @@ void require(bool condition, const char* message) {
     if (condition) return;
     std::cerr << message << '\n';
     std::exit(1);
+}
+
+void delayedInputs() {
+    using namespace qb;
+    Game host;
+    host.start(1,{{1,"Host"},{2,"Client"}},73);
+    auto& a=host.arena;
+    std::ranges::fill(a.tiles,Floor);
+    spawnAt(*a.find(2),{3,5});
+    Prediction client;
+    LocalMotion motion;
+    InputQueue queue;
+    client.accept(a,2,motion);
+    const int origin=client.fighter()->x;
+    std::deque<Arena> updates;
+    // 200 ms each way, input batches and uneven delivery of server snapshots.
+    for (int tick=1;tick<=140;++tick) {
+        auto command=[](int seq) {
+            return Input{seq<=90 ? Right : Idle,seq==35,false,uint32_t(seq)};
+        };
+        if (tick>12 && tick%4==0)
+            for (int seq=tick-15;seq<=tick-12;++seq) queue.receive(command(seq));
+        host.step({{},queue.next()});
+        if (tick%3==0) updates.push_back(a);
+        if (tick%5==0) {
+            while (!updates.empty() && updates.front().tick<=tick-12) {
+                client.accept(updates.front(),2,motion);
+                updates.pop_front();
+            }
+        }
+        motion.update(1./tickRate);
+        client.step(command(tick),motion);
+        const auto& f=*client.fighter();
+        require(f.x==origin+std::min(tick,90)*61,"Delayed input was applied twice or lost");
+        if (tick<=90) {
+            int middle=motion.render(f,.5).x;
+            require(middle==f.x-30 || middle==f.x-31,"Uneven sub-tick movement");
+        }
+        if (tick==35) require(client.pendingBombs().size()==1 && a.bombs.empty(),
+                             "Local placement waited for the server");
+    }
+    require(a.planted==1 && a.bombs.front().cell==Cell{5,5} && client.pendingBombs().empty(),
+            "Placement lost, duplicated or acknowledged on the wrong cell");
+    require(a.find(2)->x==client.fighter()->x,"Movement failed to settle after delayed stop");
+    auto& player=*a.find(2);
+    int before=player.x;
+    player.x-=300;
+    client.accept(a,2,motion);
+    require(motion.render(*client.fighter(),1).x==before,"Ordinary correction snapped");
+    for (int i=0;i<35;++i) motion.update(1./tickRate);
+    require(motion.render(*client.fighter(),1).x==player.x,"Correction failed to converge");
+    player.alive=false;
+    client.accept(a,2,motion);
+    client.step({Right,true,false,141},motion);
+    require(!client.fighter()->alive && client.pendingBombs().empty(),"Predicted past a server death");
+
+    RemoteMotion others;
+    a.tick=0;
+    others.accept(a);
+    auto startX=a.fighters.front().x;
+    a.tick=3;
+    a.fighters.front().x+=180;
+    others.accept(a);
+    others.update(5.5/tickRate);
+    auto visible=a.fighters;
+    others.apply(visible,2);
+    require(visible.front().x==startX+90 && visible.back().x==player.x,
+            "Remote interpolation changed local state or followed packet timing");
+
+    InputQueue actions;
+    actions.receive({Right,true,false,1});
+    actions.receive({Right,true,false,1});
+    actions.receive({Up,false,true,2});
+    actions.receive({Idle,false,false,3});
+    auto first=actions.next(), second=actions.next(), stop=actions.next();
+    require(first.bomb && !first.remote && first.direction==Right && second.remote && !second.bomb &&
+            second.direction==Up && stop.direction==Idle && stop.sequence==3,"Input burst reordered");
+    for (unsigned seq=4;seq<=50;++seq) actions.receive({Left,seq==5,false,seq});
+    require(actions.next().bomb,"Stale movement displaced an action");
+    for (int i=0;i<5;++i) actions.next();
+    require(actions.next().direction==Idle,"A stalled connection kept walking indefinitely");
 }
 
 void menuNavigation() {
@@ -50,6 +132,7 @@ void randomMaps() {
             auto previous=game.arena.tiles;
             game.start(1,party,seed);
             const auto& a=game.arena;
+            require(std::ranges::count(a.tiles,qb::Gas)==1,"Missing or duplicate gas pickup");
             require(a.tiles!=previous,"Seed did not change arena");
             for (const auto& f : a.fighters) {
                 auto start=qb::standing(f);
@@ -61,9 +144,9 @@ void randomMaps() {
                 }
                 require(exits>=2,"Spawn without escape lanes");
             }
-            for (int t=qb::TunnelA;t<=qb::TunnelF;++t) {
+            for (int t=qb::TunnelA;t<=qb::TunnelP;++t) {
                 auto count=std::ranges::count(a.tiles,t);
-                require(count==2 || (count==0 && t>qb::TunnelB),"Unpaired wormhole");
+                require(count==(t-qb::TunnelA<(n+3)/4 ? 2 : 0),"Unpaired wormhole");
             }
             for (int i=0;i<a.width*a.height;++i) {
                 if (!qb::isTunnel(a.tiles[i])) continue;
@@ -113,6 +196,11 @@ void bombMovement() {
     wait(18);
     require(a.bombs.front().cell==qb::Cell{4,1} && a.bombs.front().motion==qb::Idle &&
             a.at({3,1})==qb::Crate,"Vault missed landing or destroyed crate");
+    setup(qb::Vault);
+    a.put({3,1},qb::Wall);
+    walk();
+    wait(16);
+    require(a.bombs.front().cell==qb::Cell{4,1} && a.at({3,1})==qb::Wall,"Wall jump failed");
     for (auto block : {qb::Wall,qb::Crate,qb::Range,qb::TunnelA}) {
         setup(qb::Vault);
         a.put({3,1},qb::Crate);
@@ -207,6 +295,56 @@ void scoring() {
     auto copy=qb::wire::snapshot(packet);
     require(copy.find(2)->score.kills==2 && copy.find(2)->score.wins==2 &&
             copy.find(1)->score.suicides==1,"Scores lost over LAN");
+}
+
+void gameOptions() {
+    using namespace qb;
+    Game g;
+    auto& a=g.arena;
+    for (bool drop : {false,true}) {
+        g.start(1,{{1,"A"},{2,"B"},{3,"C"}},42,Difficulty::Normal,{drop,0});
+        require(std::ranges::none_of(a.tiles,isTunnel),"Zero tunnels ignored");
+        std::ranges::fill(a.tiles,Floor);
+        auto& f=a.fighters.front();
+        f.speed=2; f.range=3; f.capacity=2; f.remote=f.kick=f.vault=f.gas=true;
+        a.flames.push_back({{1,1},10});
+        g.step({});
+        require(std::ranges::count_if(a.tiles,[](Tile t){return t>=ExtraBomb;})==(drop?8:0),
+                "Death loot did not reflect inventory or option");
+        if (drop) {
+            auto i=std::ranges::find(a.tiles,Gas)-a.tiles.begin();
+            require(i<int(a.tiles.size()),"Unused gas lost");
+            spawnAt(a.fighters[1],{int(i)%a.width,int(i)/a.width});
+            g.step({});
+            require(a.fighters[1].gas,"Loot not collectible");
+        }
+    }
+    g.start(1,{{1,"A"},{2,"B"},{3,"C"}},42);
+    std::ranges::fill(a.tiles,Floor);
+    auto& f=a.fighters.front();
+    spawnAt(f,{7,7});
+    a.put({7,7},Gas);
+    f.remote=true;
+    g.step({});
+    g.step({{Idle,true}});
+    require(!f.gas && a.bombs.front().gas && a.bombs.front().fuse==299,"Gas not consumed");
+    wire::Writer w;
+    wire::snapshot(w,a);
+    wire::Reader r{w.data};
+    auto copy=wire::snapshot(r);
+    require(copy.bombs.front().gas && copy.bombs.front().fuse==299,"Gas snapshot truncated");
+    spawnAt(f,{1,1});
+    a.put({8,7},Wall); a.put({9,7},Crate);
+    spawnAt(a.fighters[1],{10,7});
+    spawnAt(a.fighters[2],{10,8});
+    a.bombs.push_back({2,{7,6},1,1});
+    for (int i=0;i<298;++i) g.step({{Idle,false,true}});
+    require(a.exploded==1 && a.bombs.front().fuse==1,"Gas triggered early");
+    g.step({});
+    require(a.exploded==2 && !a.fighters[1].alive && a.fighters[2].alive &&
+            a.at({8,7})==Wall && a.at({9,7})!=Crate,"Gas radius or penetration failed");
+    g.step({{Idle,true}});
+    require(!a.bombs.front().gas && a.bombs.front().fuse==299,"Remote fuse or single use failed");
 }
 
 void mechanics() {
@@ -433,7 +571,8 @@ void localBots() {
 }
 
 int lan() {
-    qb::Session host, guest, late;
+    // Keep discovery isolated from any real lobby on this computer.
+    qb::Session host(29641), guest(29641), late(29641);
     auto probe = qb::net::open(SOCK_STREAM);
     if (!probe || !qb::net::bind(probe, 0)) {
 #ifdef _WIN32
@@ -487,6 +626,18 @@ int lan() {
     require(hostGuest && hostGuest->x==initialX && hostGuest->y<initialY &&
             hostGuest->y>initialY-qb::tileUnits,"LAN movement did not stop inside the current tile");
     require(guest.localFighter() && guest.localFighter()->y==hostGuest->y,"LAN prediction did not reconcile");
+    // Delay host reads so the entire turn, bomb press and stop arrive together.
+    int oldX=hostGuest->x, oldY=hostGuest->y;
+    guest.update(1./60,qb::Left,true);
+    guest.update(1./60,qb::Up);
+    guest.update(1./60,qb::Idle);
+    require(guest.pendingBombs().size()==1 && guest.localFighter()->x==oldX-61 &&
+            guest.localFighter()->y==oldY-61,"LAN client blocked on server confirmation");
+    pump(10);
+    hostGuest=host.arena().find(guest.localId());
+    require(hostGuest->x==oldX-61 && hostGuest->y==oldY-61 && guest.pendingBombs().empty() &&
+            std::ranges::count(host.arena().bombs,guest.localId(),&qb::Bomb::owner)==1,
+            "Host lost a short input or applied a batch more than once");
     pump(7500);
     require(host.state()==qb::ScreenState::Result && guest.state()==qb::ScreenState::Result &&
             host.arena().winner==guest.arena().winner,"Result was not synchronized");
@@ -530,10 +681,12 @@ int lan() {
 
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--lan") return lan();
+    delayedInputs();
     menuNavigation();
     randomMaps();
     bombMovement();
     scoring();
+    gameOptions();
     mechanics();
     movement();
     botScenarios();
